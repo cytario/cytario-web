@@ -7,6 +7,7 @@ import { describe, expect, test, vi } from "vitest";
 import { UserMenu } from "~/components/UserMenu";
 import type { ClientUser } from "~/root";
 import { ORG_ROOT_SCOPE } from "~/utils/authorization";
+import { useThemeStore } from "~/utils/themeStore";
 
 vi.mock("~/utils/rangeCache", () => ({
   clearUserPartitions: vi.fn(async () => undefined),
@@ -30,6 +31,15 @@ vi.mock("@cytario/design", async () => {
     MenuHeader: ({ children }: { children: React.ReactNode }) =>
       createElement("div", null, children),
     MenuSeparator: () => createElement("hr", null),
+    SegmentedControl: ({
+      children,
+      "aria-label": ariaLabel,
+    }: {
+      children: React.ReactNode;
+      "aria-label"?: string;
+    }) => createElement("div", { role: "radiogroup", "aria-label": ariaLabel }, children),
+    SegmentedControlItem: ({ id, children }: { id: string; children: React.ReactNode }) =>
+      createElement("div", { "data-testid": `theme-option-${id}` }, children),
     MenuItem: ({
       id,
       href,
@@ -93,6 +103,26 @@ function renderUserMenu(props: { user: ClientUser; portalUrl?: string }) {
     </MemoryRouter>,
   );
 }
+
+describe("UserMenu — theme switcher", () => {
+  test("renders Light and Dark options", () => {
+    renderUserMenu({ user: makeUser() });
+
+    expect(screen.getByTestId("theme-option-light")).toHaveTextContent("Light");
+    expect(screen.getByTestId("theme-option-dark")).toHaveTextContent("Dark");
+  });
+
+  test("marks the persisted theme as selected", async () => {
+    localStorage.setItem(
+      "cytario-theme",
+      JSON.stringify({ state: { theme: "light" }, version: 0 }),
+    );
+    await useThemeStore.persist.rehydrate();
+    renderUserMenu({ user: makeUser() });
+
+    expect(useThemeStore.getState().theme).toBe("light");
+  });
+});
 
 describe("UserMenu — Admin Portal entry", () => {
   test("renders Admin Portal link for an org-root admin when portalUrl is set", () => {
