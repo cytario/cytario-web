@@ -85,16 +85,9 @@ describe("viewerStorePartialize", () => {
     expect(viewerStorePartialize(state).layersStates).toEqual([]);
   });
 
-  it("preserves non-layersStates fields (channels, channelIds, etc.)", () => {
-    const channels = {
-      "ch-1": {
-        isVisible: true,
-        contrastLimits: [0, 255],
-        color: [255, 0, 0],
-      },
-    } as unknown as ViewerStore["channels"];
+  it("does not persist channel metadata — the loader re-derives it on every open", () => {
     const state = makeStoreState({
-      channels,
+      channels: { "ch-1": {} } as unknown as ViewerStore["channels"],
       channelIds: ["ch-1"],
       imagePanelIndex: 2,
       imagePanels: [0, 1, 2],
@@ -106,10 +99,20 @@ describe("viewerStorePartialize", () => {
     });
 
     const result = viewerStorePartialize(state);
-    expect(result.channels).toBe(channels);
-    expect(result.channelIds).toEqual(["ch-1"]);
+    expect(result).not.toHaveProperty("channels");
+    expect(result).not.toHaveProperty("channelIds");
     expect(result.imagePanelIndex).toBe(2);
     expect(result.imagePanels).toEqual([0, 1, 2]);
+  });
+
+  it("v7 → v8 strips persisted channel metadata from older snapshots", () => {
+    const migrated = viewerStoreMigrate(
+      { channels: { "ch-1": {} }, channelIds: ["ch-1"], selectedChannelId: "ch-1" },
+      7,
+    );
+    expect(migrated).not.toHaveProperty("channels");
+    expect(migrated).not.toHaveProperty("channelIds");
+    expect(migrated).toHaveProperty("selectedChannelId", "ch-1");
   });
 
   it("clamps dangling panel pointers on rehydrate (pre-remap persisted state)", () => {
@@ -203,8 +206,6 @@ describe("viewerStoreMigrate", () => {
     expect(migrated).toHaveProperty("imagePanelIndex", -1);
     expect(migrated).toHaveProperty("imagePanels", []);
     expect(migrated).toHaveProperty("layersStates", []);
-    expect(migrated).toHaveProperty("channels", {});
-    expect(migrated).toHaveProperty("channelIds", []);
     expect(migrated).toHaveProperty("viewStateActive", null);
     expect(migrated).toHaveProperty("annotationClasses", {});
     expect(migrated).toHaveProperty("annotationActiveClass", null);

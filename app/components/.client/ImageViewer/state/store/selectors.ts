@@ -183,6 +183,7 @@ export const select = {
 
   sharedViewsLoaded: (state: ViewerStore) => state.sharedViewsLoaded,
 
+  initChannelsState: (state: ViewerStore) => state.initChannelsState,
   addChannelsState: (state: ViewerStore) => state.addChannelsState,
   removeChannelsState: (state: ViewerStore) => state.removeChannelsState,
 

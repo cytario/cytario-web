@@ -7,7 +7,10 @@ import { DEFAULT_ANNOTATIONS_OPACITY } from "~/utils/annotationDefaults";
 import { createMigrate } from "~/utils/persistMigration";
 
 /** The subset of viewer state persisted to localStorage — the single source of
- *  truth for both the migrate fallback and `createViewerStore`'s `partialize`. */
+ *  truth for both the migrate fallback and `createViewerStore`'s `partialize`.
+ *  Channel metadata (`channels`, `channelIds`) is deliberately absent: the
+ *  loader re-derives it from the image on every open, so persisting it only
+ *  froze a stale echo across loader changes (see migration 8). */
 type PersistedViewerState = Pick<
   ViewerStore,
   | "currentUserId"
@@ -15,8 +18,6 @@ type PersistedViewerState = Pick<
   | "imagePanelIndex"
   | "imagePanels"
   | "layersStates"
-  | "channels"
-  | "channelIds"
   | "viewStateActive"
   | "annotationClasses"
   | "annotationActiveClass"
@@ -28,8 +29,6 @@ const VIEWER_FALLBACK_STATE: PersistedViewerState = {
   imagePanelIndex: -1,
   imagePanels: [],
   layersStates: [],
-  channels: {},
-  channelIds: [],
   viewStateActive: null,
   annotationClasses: {},
   annotationActiveClass: null,
@@ -133,6 +132,16 @@ export const viewerStoreMigrate = createMigrate<PersistedViewerState>(
         annotationClasses: { [LEGACY_CLASSES_KEY]: classes },
       } as PersistedViewerState;
     },
+    // Channel metadata stopped being persisted: the loader re-derives it on
+    // every open, and a persisted echo froze the channel set across loader
+    // changes. Strip both keys so older snapshots re-derive too.
+    7: (state) => {
+      const s = state as Record<string, unknown> & Partial<PersistedViewerState>;
+      const rest = { ...s };
+      delete rest.channels;
+      delete rest.channelIds;
+      return rest as PersistedViewerState;
+    },
   },
   VIEWER_FALLBACK_STATE,
 );
@@ -155,8 +164,6 @@ export const viewerStorePartialize = (state: ViewerStore): PersistedViewerState 
     imagePanelIndex: state.imagePanelIndex,
     imagePanels: state.imagePanels.map(remapPointer),
     layersStates: own,
-    channels: state.channels,
-    channelIds: state.channelIds,
     viewStateActive: state.viewStateActive,
     annotationClasses: state.annotationClasses,
     annotationActiveClass: state.annotationActiveClass,
@@ -171,7 +178,11 @@ export const viewerStorePartialize = (state: ViewerStore): PersistedViewerState 
  * layerState and silently falls back to channel defaults.
  */
 export const viewerStoreMerge = (persisted: unknown, current: ViewerStore): ViewerStore => {
-  const p = (persisted ?? {}) as Partial<ViewerStore>;
+  // Channel metadata is never persisted; strip it defensively so a foreign
+  // snapshot cannot inject a stale channel set past the metadata derivation.
+  const p = { ...((persisted ?? {}) as Partial<ViewerStore>) };
+  delete p.channels;
+  delete p.channelIds;
   const max = Array.isArray(p.layersStates) ? p.layersStates.length : 0;
   const panels = (p.imagePanels ?? []).filter((i) => i >= 0 && i < max);
   const imagePanels = panels.length > 0 ? panels : max > 0 ? [0] : [];

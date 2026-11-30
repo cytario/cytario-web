@@ -1,0 +1,230 @@
+import { beforeEach, describe, expect, test, vi } from "vitest";
+
+import { Image, Loader } from "../core/ome.tif.types";
+import { viewerStorePartialize } from "../core/persistence";
+import { createViewerStore } from "../createViewerStore";
+import { select } from "../selectors";
+
+// Channel metadata is never persisted — the loader re-derives it from the
+// image on every open. These pin that contract: a persisted snapshot carries
+// the user's per-preset channel settings only, and the channel set itself is
+// rebuilt from whatever the loader currently reports.
+const STORE_KEY = "ViewerStore-rehydrate-test";
+
+const mockLoader = () =>
+  [
+    {
+      type: "tiff",
+      url: "http://example.com/data.tiff",
+      dtype: "Uint16",
+      shape: [1, 10, 1, 512, 512],
+      labels: ["t", "c", "z", "y", "x"],
+      tileSize: 512,
+      // initChannelStats awaits getRaster before a channel's visibility
+      // sticks; a resolving response keeps the real enable sequence in play.
+      getRaster: async () => ({
+        data: new Uint16Array(64 * 64).fill(1000),
+        width: 64,
+        height: 64,
+      }),
+    },
+  ] as unknown as Loader;
+
+const twoChannelImage = {
+  ID: "Image:0",
+  Pixels: {
+    Type: "Uint16",
+    DimensionOrder: "XYZCT",
+    SizeX: 512,
+    SizeY: 512,
+    SizeC: 2,
+    SizeZ: 1,
+    SizeT: 1,
+    PhysicalSizeXUnit: "",
+    PhysicalSizeYUnit: "",
+    PhysicalSizeZUnit: "",
+    Channels: ["DAPI", "FITC"].map((name, i) => ({
+      ID: `Channel:${i}`,
+      Name: name,
+      Color: [i * 20, 255 - i * 20, 128] as unknown as [number, number, number, number],
+    })),
+  },
+} as Image;
+
+const tenChannelNames = ["DAPI", "400", "CFP", "FITC", "Cy3", "Cy5", "TxR C", "Cy7", "690", "850"];
+
+const tenChannelImage = {
+  ID: "Image:0",
+  Pixels: {
+    Type: "Uint16",
+    DimensionOrder: "XYZCT",
+    SizeX: 8525,
+    SizeY: 8665,
+    SizeC: 10,
+    SizeZ: 1,
+    SizeT: 1,
+    PhysicalSizeX: 0.325,
+    PhysicalSizeY: 0.325,
+    PhysicalSizeXUnit: "µm",
+    PhysicalSizeYUnit: "µm",
+    PhysicalSizeZUnit: "",
+    Channels: tenChannelNames.map((name, i) => ({
+      ID: `Channel:${i}`,
+      Name: name,
+      Color: [i * 20, 255 - i * 20, 128] as unknown as [number, number, number, number],
+    })),
+  },
+} as Image;
+
+/** The load path the viewer drives — the StoreEffects effect in
+ *  ViewerStoreContext.tsx — plus a settle for the default channel's async
+ *  enable. */
+const loadImage = async (
+  store: ReturnType<typeof createViewerStore>,
+  image: Image,
+): Promise<void> => {
+  store.getState().setMetadata(image);
+  store.getState().setLoader(mockLoader());
+  store.getState().setSharedViewsLoaded(true);
+  await store.getState().initChannelsState();
+  // The initial branch enables the first channel via setChannelVisibility,
+  // which awaits stats — let that settle.
+  await vi.advanceTimersByTimeAsync(0);
+};
+
+/** pagehide flushes the debounced persist, so the snapshot is in localStorage. */
+const flushPersistence = () => {
+  window.dispatchEvent(new Event("pagehide"));
+};
+
+describe("rehydrated channel state", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+    vi.useFakeTimers();
+  });
+
+  test("nothing channel-shaped is persisted, so the channel set always follows the loader", async () => {
+    const first = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(first, twoChannelImage);
+    await first.getState().setChannelVisibility("DAPI" as never, true);
+    first.getState().setChannelColor("DAPI" as never, [12, 0, 255, 255]);
+
+    const persisted = viewerStorePartialize(first.getState());
+    expect(persisted).not.toHaveProperty("channels");
+    expect(persisted).not.toHaveProperty("channelIds");
+  });
+
+  test("a user's saved per-channel settings survive the upgrade for channels that still exist", async () => {
+    // Session 1: two channels; the user customises DAPI.
+    const first = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(first, twoChannelImage);
+    await first.getState().setChannelVisibility("DAPI" as never, true);
+    first.getState().setChannelColor("DAPI" as never, [12, 0, 255, 255]);
+    flushPersistence();
+
+    // Session 2: the loader now reports the ten-channel set. The persisted
+    // DAPI settings survive; FITC's slot does not exist in the new set.
+    const second = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(second, tenChannelImage);
+
+    expect(second.getState().channelIds).toEqual(tenChannelNames);
+
+    const preset = second.getState().layersStates[second.getState().imagePanels[0]];
+    expect(preset?.channels["DAPI"]).toMatchObject({
+      isVisible: true,
+      color: [12, 0, 255],
+    });
+    // The panel must keep the user's preset, not adopt a fresh default
+    // appended past it.
+    expect(preset?.author).toBe("user-a");
+    expect(preset?.channels["FITC"]).toBeUndefined();
+  });
+
+  test("channel state is derived on every load — a same-session metadata change is picked up without any staleness check", async () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(store, twoChannelImage);
+    expect(store.getState().channelIds).toEqual(["DAPI", "FITC"]);
+
+    // A second load of the same store with different metadata — no
+    // staleness gate, no rehydration; the derivation just runs again.
+    await loadImage(store, tenChannelImage);
+    expect(store.getState().channelIds).toEqual(tenChannelNames);
+    expect(store.getState().channels["FITC"]).toBeDefined();
+    // The user's preset was not duplicated by the second derivation.
+    expect(store.getState().layersStates.filter((ls) => ls.author === "user-a")).toHaveLength(1);
+  });
+
+  test("view wiring survives a reload: split view, selection, and a deliberately hidden first channel", async () => {
+    const first = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(first, tenChannelImage);
+
+    // The user splits the view, picks a later channel, and hides the first.
+    first.getState().addImagePanel();
+    await first.getState().setChannelVisibility("DAPI" as never, false);
+    await first.getState().setChannelVisibility("Cy5" as never, true);
+    first.getState().setSelectedChannelId("Cy5");
+    flushPersistence();
+
+    const second = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(second, tenChannelImage);
+
+    const state = second.getState();
+    expect(state.imagePanels).toHaveLength(2);
+    expect(state.selectedChannelId).toBe("Cy5");
+    const merged = select.channelsState(state);
+    expect(merged?.["DAPI"]?.isVisible).toBe(false);
+    expect(merged?.["Cy5"]?.isVisible).toBe(true);
+  });
+
+  test("a selection whose channel vanished clamps to the first channel", async () => {
+    const first = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(first, twoChannelImage);
+    first.getState().setSelectedChannelId("FITC");
+    flushPersistence();
+
+    const second = createViewerStore(STORE_KEY, "user-a");
+    // FITC renamed away in the new set — nothing of it survives.
+    const renamed = {
+      ...tenChannelImage,
+      Pixels: {
+        ...tenChannelImage.Pixels,
+        Channels: tenChannelNames.map((name, i) => ({
+          ID: `Channel:${i}`,
+          Name: name === "FITC" ? "FITC-new" : name,
+        })),
+      },
+    } as Image;
+    await loadImage(second, renamed);
+
+    expect(second.getState().selectedChannelId).toBe("DAPI");
+  });
+
+  test("a rehydrated store whose channels all vanished still enables the first real channel", async () => {
+    // Session 1: the persisted preset's only enabled channel has no
+    // counterpart in the new set — nothing survives the prune.
+    const first = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(first, twoChannelImage);
+    await first.getState().setChannelVisibility("FITC" as never, true);
+    flushPersistence();
+
+    const renamed = {
+      ...tenChannelImage,
+      Pixels: {
+        ...tenChannelImage.Pixels,
+        Channels: tenChannelNames.map((name, i) => ({
+          ID: `Channel:${i}`,
+          Name: name === "FITC" ? "FITC-new" : name,
+        })),
+      },
+    } as Image;
+
+    const second = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(second, renamed);
+
+    const merged = select.channelsState(second.getState());
+    // All persisted channel ids are gone; the first real channel must still
+    // be enabled.
+    expect(merged?.["DAPI"]?.isVisible).toBe(true);
+  });
+});

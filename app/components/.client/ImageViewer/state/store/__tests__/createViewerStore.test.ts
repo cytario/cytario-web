@@ -76,6 +76,7 @@ describe("createViewerStore", () => {
       valueRange: [0, 0],
       isViewerLoading: true,
       sharedViewsLoaded: false,
+      viewsInitialized: false,
       metadata: null,
       viewStatePreview: null,
       viewStateActive: null,
@@ -105,6 +106,7 @@ describe("createViewerStore", () => {
       setViewStateActive: expect.any(Function),
       setIsViewerLoading: expect.any(Function),
       setSharedViewsLoaded: expect.any(Function),
+      setViewsInitialized: expect.any(Function),
       setIsChannelsLoading: expect.any(Function),
       setIsOverlaysLoading: expect.any(Function),
       setMetadata: expect.any(Function),
@@ -113,6 +115,7 @@ describe("createViewerStore", () => {
       initChannelStats: expect.any(Function),
       setActiveImagePanelId: expect.any(Function),
       addImagePanel: expect.any(Function),
+      initChannelsState: expect.any(Function),
       addChannelsState: expect.any(Function),
       removeChannelsState: expect.any(Function),
       setActivePresetIndex: expect.any(Function),
@@ -1179,7 +1182,7 @@ describe("createViewerStore", () => {
     expect(store.getState().layersStates[1].showCellOutline).toBe(false);
   });
 
-  describe("addChannelsState()", () => {
+  describe("initChannelsState() / addChannelsState()", () => {
     test("does nothing when metadata is null", () => {
       const store = createViewerStore("test-viewer-29");
 
@@ -1188,7 +1191,7 @@ describe("createViewerStore", () => {
         loader: [{}] as unknown as Loader,
       });
 
-      store.getState().addChannelsState();
+      store.getState().initChannelsState();
       expect(store.getState().layersStates).toEqual([]);
     });
 
@@ -1200,7 +1203,7 @@ describe("createViewerStore", () => {
         loader: null,
       });
 
-      store.getState().addChannelsState();
+      store.getState().initChannelsState();
       expect(store.getState().layersStates).toEqual([]);
     });
 
@@ -1213,7 +1216,7 @@ describe("createViewerStore", () => {
         loader: [],
       });
 
-      store.getState().addChannelsState();
+      store.getState().initChannelsState();
 
       expect(store.getState().channels).toEqual({});
       expect(store.getState().layersStates).toEqual([]);
@@ -1250,7 +1253,7 @@ describe("createViewerStore", () => {
         loader: [{}] as unknown as Loader,
       });
 
-      store.getState().addChannelsState();
+      store.getState().initChannelsState();
 
       expect(store.getState().imagePanelIndex).toBe(0);
       expect(store.getState().imagePanels).toEqual([0]);
@@ -1330,7 +1333,7 @@ describe("createViewerStore", () => {
         firstChannelKey: "Red",
       });
 
-      store.getState().addChannelsState();
+      store.getState().initChannelsState();
 
       const state = store.getState();
       // Peer view adopted read-only — no fresh default entry is pushed.
@@ -1362,7 +1365,7 @@ describe("createViewerStore", () => {
         firstChannelKey: "Red",
       });
 
-      store.getState().addChannelsState();
+      store.getState().initChannelsState();
 
       const state = store.getState();
       // Own shared view adopted — no new default view created.
@@ -1399,7 +1402,7 @@ describe("createViewerStore", () => {
         firstChannelKey: "Red",
       });
 
-      store.getState().addChannelsState();
+      store.getState().initChannelsState();
 
       const state = store.getState();
       expect(state.layersStates).toHaveLength(2);
@@ -1423,7 +1426,7 @@ describe("createViewerStore", () => {
         firstChannelKey: "Red",
       });
 
-      store.getState().addChannelsState();
+      store.getState().initChannelsState();
 
       const state = store.getState();
       expect(state.layersStates).toHaveLength(1);

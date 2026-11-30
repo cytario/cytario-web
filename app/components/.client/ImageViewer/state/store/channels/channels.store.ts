@@ -22,6 +22,7 @@ export interface ChannelsSlice {
 
   setSelectedChannelId: (selectedChannelId: keyof ChannelsState | null) => void;
   initChannelStats: (key: string) => Promise<boolean>;
+  initChannelsState: () => void;
   addChannelsState: () => void;
   setContrastLimits: (contrastLimits: ByteDomain) => void;
   resetContrastLimits: () => void;
@@ -106,59 +107,123 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
 
     initChannelStats,
 
-    addChannelsState: () => {
+    initChannelsState: () => {
       const state = get();
       if (!state.metadata || !state.loader?.length) return;
 
-      if (state.imagePanelIndex < 0) {
-        const { channelsState, channelIds, firstChannelKey } = getInitialChannelsState(
-          state.metadata,
-          state.loader,
-        );
+      const { channelsState, channelIds, firstChannelKey } = getInitialChannelsState(
+        state.metadata,
+        state.loader,
+      );
 
-        // Adoption order: the user's own shared view, else a peer's shared
-        // view (adopted read-only — the first write auto-forks it into the
-        // user's own views via withAutoFork), else a fresh default.
-        const sharedIdx = state.layersStates.findIndex(
-          (layerState) => layerState.shared && layerState.author === state.currentUserId,
-        );
-        const peerSharedIdx =
-          sharedIdx >= 0 ? -1 : state.layersStates.findIndex((layerState) => layerState.shared);
-        const defaultEntry = createDefaultLayersStateEntry(state.currentUserId);
-
-        set(
-          (viewerStore) => {
-            let activeImagePanelIndex: number;
-            if (sharedIdx >= 0) {
-              activeImagePanelIndex = sharedIdx;
-            } else if (peerSharedIdx >= 0) {
-              activeImagePanelIndex = peerSharedIdx;
-            } else {
-              viewerStore.layersStates.push(defaultEntry);
-              activeImagePanelIndex = viewerStore.layersStates.length - 1;
-            }
-            viewerStore.imagePanelIndex = 0;
-            viewerStore.imagePanels = [activeImagePanelIndex];
-            viewerStore.selectedChannelId = firstChannelKey;
-            viewerStore.channels = castDraft(channelsState);
-            viewerStore.channelIds = channelIds;
-          },
-          false,
-          "addChannelsStateInitial",
-        );
-
-        const activeImagePanelIndex = get().imagePanels[0]!;
-        const layerState = get().layersStates[activeImagePanelIndex];
-        if (layerState?.shared) {
-          get().setActivePresetIndex(activeImagePanelIndex);
-        } else {
-          const bfGroup = detectBrightfieldGroup(channelIds);
-          const initKey = bfGroup ? BRIGHTFIELD_GROUP_ID : firstChannelKey;
-          state.setChannelVisibility(initKey as keyof ChannelsStateColumns, true);
+      // The channel set is re-derived from metadata on every load and never
+      // persisted, so it cannot go stale. Per-preset settings survive only
+      // for channels the new set still has; entries that lose nothing keep
+      // their identity so subscribers do not re-render.
+      const survivors = new Set(channelIds);
+      const pruneLayerChannels = (
+        layerState: (typeof state.layersStates)[number],
+      ): typeof layerState.channels => {
+        const kept: typeof layerState.channels = {};
+        for (const [key, config] of Object.entries(layerState.channels)) {
+          if (!survivors.has(key)) continue;
+          kept[key] = config;
         }
+        return kept;
+      };
+      const prunedLayersStates = state.layersStates.map((layerState) => {
+        const pruned = pruneLayerChannels(layerState);
+        if (pruned === layerState.channels) return layerState;
+        return { ...layerState, channels: pruned };
+      });
+
+      set(
+        (viewerStore) => {
+          viewerStore.layersStates = castDraft(prunedLayersStates);
+          viewerStore.channels = castDraft(channelsState);
+          viewerStore.channelIds = channelIds;
+          // Keep the selection when the channel still exists; clamp to the
+          // first channel when it does not.
+          if (!channelIds.includes(viewerStore.selectedChannelId ?? "")) {
+            viewerStore.selectedChannelId = firstChannelKey;
+          }
+        },
+        false,
+        "initChannelsState",
+      );
+
+      // View wiring — panel pointers, adoption, the first-channel enable —
+      // is first-run state, not derived state: it runs once per store
+      // instance. The gate is not persisted, so a rehydrated store always
+      // runs it while a same-session re-derivation never does.
+      if (state.viewsInitialized) return;
+      get().setViewsInitialized(true);
+
+      const postState = get();
+      const ownSharedIdx = postState.layersStates.findIndex(
+        (layerState) => layerState.shared && layerState.author === postState.currentUserId,
+      );
+      const ownIdx = postState.layersStates.findIndex(
+        (layerState) => layerState.author === postState.currentUserId,
+      );
+      const peerSharedIdx =
+        ownIdx >= 0 ? -1 : postState.layersStates.findIndex((layerState) => layerState.shared);
+
+      set(
+        (viewerStore) => {
+          let activeImagePanelIndex: number;
+          if (ownSharedIdx >= 0) {
+            activeImagePanelIndex = ownSharedIdx;
+          } else if (ownIdx >= 0) {
+            activeImagePanelIndex = ownIdx;
+          } else if (peerSharedIdx >= 0) {
+            activeImagePanelIndex = peerSharedIdx;
+          } else {
+            viewerStore.layersStates.push(createDefaultLayersStateEntry(viewerStore.currentUserId));
+            activeImagePanelIndex = viewerStore.layersStates.length - 1;
+          }
+          // A rehydrated store carries panel pointers from the user's last
+          // session — a split view must survive the load. Only wire panels
+          // when there are none; existing ones stay, clamped to the presets
+          // that survived the prune.
+          const existing = viewerStore.imagePanels.filter(
+            (index) => index >= 0 && index < viewerStore.layersStates.length,
+          );
+          if (existing.length > 0) {
+            viewerStore.imagePanels = existing;
+            viewerStore.imagePanelIndex = Math.min(
+              viewerStore.imagePanelIndex,
+              existing.length - 1,
+            );
+            return;
+          }
+          viewerStore.imagePanelIndex = 0;
+          viewerStore.imagePanels = [activeImagePanelIndex];
+        },
+        false,
+        "initChannelsStateViews",
+      );
+
+      const activeImagePanelIndex = get().imagePanels[0]!;
+      const layerState = get().layersStates[activeImagePanelIndex];
+      if (layerState?.shared) {
+        get().setActivePresetIndex(activeImagePanelIndex);
         return;
       }
 
+      // Enable the first channel only when the adopted view shows nothing —
+      // a preset with visible channels keeps exactly what the user left.
+      const hasVisibleChannel = Object.values(layerState?.channels ?? {}).some(
+        (config) => config?.isVisible,
+      );
+      if (hasVisibleChannel) return;
+
+      const bfGroup = detectBrightfieldGroup(get().channelIds);
+      const initKey = bfGroup ? BRIGHTFIELD_GROUP_ID : firstChannelKey;
+      void get().setChannelVisibility(initKey as keyof ChannelsStateColumns, true);
+    },
+
+    addChannelsState: () => {
       const newPresetIndex = get().layersStates.length;
 
       set(

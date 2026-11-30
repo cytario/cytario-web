@@ -63,7 +63,7 @@ export const createViewerStore = (
         ),
         {
           name: "ViewerStore-" + id,
-          version: 7,
+          version: 8,
           migrate: viewerStoreMigrate,
           merge: viewerStoreMerge,
           partialize: viewerStorePartialize,

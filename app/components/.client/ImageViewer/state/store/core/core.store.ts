@@ -15,12 +15,18 @@ export interface CoreSlice {
    *  failure). Gates channel-state init so it doesn't fire before peer-shared
    *  views have had a chance to arrive. Not persisted. */
   sharedViewsLoaded: boolean;
+  /** Whether view wiring (panel pointers, adoption, first-channel enable) has
+   *  run for this store instance. Not persisted, so a rehydrated store can
+   *  never satisfy it — view state survives a reload while the channel set
+   *  is still re-derived from metadata unconditionally. */
+  viewsInitialized: boolean;
 
   setError: (error: Error | null) => void;
   setMetadata: (metadata: Image) => void;
   setLoader: (loader: Loader) => void;
   setIsViewerLoading: (val: boolean) => void;
   setSharedViewsLoaded: (val: boolean) => void;
+  setViewsInitialized: (val: boolean) => void;
 }
 
 /** Core image lifecycle: loader, metadata, dtype value range, load/error flags. */
@@ -31,6 +37,7 @@ export const createCoreSlice: ViewerSlice<CoreSlice> = (set) => ({
   error: null,
   isViewerLoading: true,
   sharedViewsLoaded: false,
+  viewsInitialized: false,
 
   setError: (error) =>
     set(
@@ -85,5 +92,14 @@ export const createCoreSlice: ViewerSlice<CoreSlice> = (set) => ({
       },
       false,
       "setSharedViewsLoaded",
+    ),
+
+  setViewsInitialized: (val) =>
+    set(
+      (viewerStore) => {
+        viewerStore.viewsInitialized = val;
+      },
+      false,
+      "setViewsInitialized",
     ),
 });
