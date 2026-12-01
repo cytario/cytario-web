@@ -12,6 +12,25 @@ import { createDefaultLayersStateEntry, type ViewState } from "../types";
 // rebuilt from whatever the loader currently reports.
 const STORE_KEY = "ViewerStore-rehydrate-test";
 
+const idb = vi.hoisted(() => ({ entries: new Map<string, unknown>() }));
+
+vi.mock("idb-keyval", () => ({
+  createStore: () => "store",
+  get: async (key: string) => idb.entries.get(key),
+  update: async (key: string, updater: (value: unknown) => unknown) => {
+    idb.entries.set(key, updater(idb.entries.get(key)));
+  },
+}));
+
+beforeEach(() => {
+  idb.entries.clear();
+});
+
+/** Stats loads chain several awaits (cache read, raster read, cache write). */
+const settle = async () => {
+  for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+};
+
 const mockLoader = (
   getRaster: () => Promise<unknown> = async () => ({
     data: new Uint16Array(64 * 64).fill(1000),
@@ -89,8 +108,7 @@ const loadImage = async (
   store.getState().setLoader(loader);
   store.getState().setSharedViewsLoaded(true);
   await store.getState().initChannelsState();
-  // The default-channel enable awaits stats — let that settle.
-  await vi.advanceTimersByTimeAsync(0);
+  await settle();
 };
 
 /** pagehide flushes the debounced persist, so the snapshot is in localStorage. */
@@ -360,5 +378,97 @@ describe("blank-preset rescue on load", () => {
 
     const state = store.getState();
     expect(state.layersStates[state.imagePanels[0]].channels["DAPI"]?.isVisible).toBe(false);
+  });
+});
+
+describe("channel stats on load", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+    vi.useFakeTimers();
+  });
+
+  const countingLoader = () => {
+    const getRaster = vi.fn(async () => ({
+      data: new Uint16Array(64 * 64).fill(1000),
+      width: 64,
+      height: 64,
+    }));
+    return { loader: mockLoader(getRaster), getRaster };
+  };
+
+  const firstSessionWithVisible = async (channels: string[]) => {
+    const first = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(first, tenChannelImage);
+    for (const channel of channels) {
+      await first.getState().setChannelVisibility(channel as never, true);
+    }
+    await settle();
+    flushPersistence();
+  };
+
+  test("a reload loads stats for every channel visible in the restored view", async () => {
+    await firstSessionWithVisible(["Cy5", "Cy7"]);
+    idb.entries.clear();
+
+    const second = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(second, tenChannelImage);
+
+    const { channels } = second.getState();
+    for (const id of ["DAPI", "Cy5", "Cy7"]) {
+      expect(channels[id].isInitialized).toBe(true);
+    }
+    expect(channels["FITC"].isInitialized).toBe(false);
+  });
+
+  test("a reload of an unchanged image serves visible stats from the cache, with no raster reads", async () => {
+    await firstSessionWithVisible(["Cy5", "Cy7"]);
+
+    const second = createViewerStore(STORE_KEY, "user-a");
+    const { loader, getRaster } = countingLoader();
+    await loadImage(second, tenChannelImage, loader);
+
+    expect(getRaster).not.toHaveBeenCalled();
+    expect(second.getState().channels["Cy5"].isInitialized).toBe(true);
+  });
+
+  test("a changed image fingerprint ignores the cache and reads the rasters again", async () => {
+    await firstSessionWithVisible(["Cy5"]);
+
+    const second = createViewerStore(STORE_KEY, "user-a");
+    const { loader, getRaster } = countingLoader();
+    const resized = {
+      ...tenChannelImage,
+      Pixels: { ...tenChannelImage.Pixels, SizeX: 4000 },
+    } as Image;
+    await loadImage(second, resized, loader);
+
+    expect(getRaster).toHaveBeenCalledTimes(2);
+  });
+
+  test("a same-session reload of the same image keeps loaded stats without re-reading", async () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(store, tenChannelImage);
+    idb.entries.clear();
+
+    const { loader, getRaster } = countingLoader();
+    await loadImage(store, { ...tenChannelImage } as Image, loader);
+
+    expect(store.getState().channels["DAPI"].isInitialized).toBe(true);
+    expect(getRaster).not.toHaveBeenCalled();
+  });
+
+  test("concurrent stats requests for one channel share a single raster read", async () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    const { loader, getRaster } = countingLoader();
+    await loadImage(store, tenChannelImage, loader);
+    getRaster.mockClear();
+
+    await Promise.all([
+      store.getState().initChannelStats("FITC"),
+      store.getState().initChannelStats("FITC"),
+    ]);
+
+    expect(getRaster).toHaveBeenCalledTimes(1);
   });
 });
