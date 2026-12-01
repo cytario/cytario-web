@@ -3,6 +3,7 @@ import { castDraft } from "immer";
 
 import { getInitialChannelsState } from "./getInitialChannelsState";
 import { getSelectionStats } from "../../../utils/getSelectionStats";
+import { resolveChannelsState } from "../selectors";
 import {
   BRIGHTFIELD_GROUP_ID,
   ByteDomain,
@@ -116,34 +117,13 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
         state.loader,
       );
 
-      // The channel set is re-derived from metadata on every load and never
-      // persisted, so it cannot go stale. Per-preset settings survive only
-      // for channels the new set still has; entries that lose nothing keep
-      // their identity so subscribers do not re-render.
-      const survivors = new Set(channelIds);
-      const pruneLayerChannels = (
-        layerState: (typeof state.layersStates)[number],
-      ): typeof layerState.channels => {
-        const kept: typeof layerState.channels = {};
-        for (const [key, config] of Object.entries(layerState.channels)) {
-          if (!survivors.has(key)) continue;
-          kept[key] = config;
-        }
-        return kept;
-      };
-      const prunedLayersStates = state.layersStates.map((layerState) => {
-        const pruned = pruneLayerChannels(layerState);
-        if (pruned === layerState.channels) return layerState;
-        return { ...layerState, channels: pruned };
-      });
-
+      // Preset settings for channels missing from the new set are left in
+      // place: rendering resolves through channelIds, and rewriting presets
+      // here would sync the loss to shared views on S3.
       set(
         (viewerStore) => {
-          viewerStore.layersStates = castDraft(prunedLayersStates);
           viewerStore.channels = castDraft(channelsState);
           viewerStore.channelIds = channelIds;
-          // Keep the selection when the channel still exists; clamp to the
-          // first channel when it does not.
           if (!channelIds.includes(viewerStore.selectedChannelId ?? "")) {
             viewerStore.selectedChannelId = firstChannelKey;
           }
@@ -152,10 +132,7 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
         "initChannelsState",
       );
 
-      // View wiring — panel pointers, adoption, the first-channel enable —
-      // is first-run state, not derived state: it runs once per store
-      // instance. The gate is not persisted, so a rehydrated store always
-      // runs it while a same-session re-derivation never does.
+      // View wiring is first-run state: once per store instance, never on re-derivation.
       if (state.viewsInitialized) return;
       get().setViewsInitialized(true);
 
@@ -182,10 +159,7 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
             viewerStore.layersStates.push(createDefaultLayersStateEntry(viewerStore.currentUserId));
             activeImagePanelIndex = viewerStore.layersStates.length - 1;
           }
-          // A rehydrated store carries panel pointers from the user's last
-          // session — a split view must survive the load. Only wire panels
-          // when there are none; existing ones stay, clamped to the presets
-          // that survived the prune.
+          // Rehydrated panel pointers (e.g. a split view) win over adoption.
           const existing = viewerStore.imagePanels.filter(
             (index) => index >= 0 && index < viewerStore.layersStates.length,
           );
@@ -211,10 +185,14 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
         return;
       }
 
-      // Enable the first channel only when the adopted view shows nothing —
-      // a preset with visible channels keeps exactly what the user left.
-      const hasVisibleChannel = Object.values(layerState?.channels ?? {}).some(
-        (config) => config?.isVisible,
+      // Settings for vanished channels must not count as visible, hence the resolved state.
+      const resolvedChannels = resolveChannelsState(
+        get().channels,
+        layerState?.channels,
+        get().channelIds,
+      );
+      const hasVisibleChannel = Object.values(resolvedChannels ?? {}).some(
+        (config) => config.isVisible,
       );
       if (hasVisibleChannel) return;
 

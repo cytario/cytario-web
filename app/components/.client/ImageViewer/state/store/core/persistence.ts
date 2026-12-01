@@ -8,9 +8,7 @@ import { createMigrate } from "~/utils/persistMigration";
 
 /** The subset of viewer state persisted to localStorage — the single source of
  *  truth for both the migrate fallback and `createViewerStore`'s `partialize`.
- *  Channel metadata (`channels`, `channelIds`) is deliberately absent: the
- *  loader re-derives it from the image on every open, so persisting it only
- *  froze a stale echo across loader changes (see migration 8). */
+ *  Channel metadata is derived from the loader on every open, never persisted. */
 type PersistedViewerState = Pick<
   ViewerStore,
   | "currentUserId"
@@ -132,9 +130,6 @@ export const viewerStoreMigrate = createMigrate<PersistedViewerState>(
         annotationClasses: { [LEGACY_CLASSES_KEY]: classes },
       } as PersistedViewerState;
     },
-    // Channel metadata stopped being persisted: the loader re-derives it on
-    // every open, and a persisted echo froze the channel set across loader
-    // changes. Strip both keys so older snapshots re-derive too.
     7: (state) => {
       const s = state as Record<string, unknown> & Partial<PersistedViewerState>;
       const rest = { ...s };
@@ -178,8 +173,7 @@ export const viewerStorePartialize = (state: ViewerStore): PersistedViewerState 
  * layerState and silently falls back to channel defaults.
  */
 export const viewerStoreMerge = (persisted: unknown, current: ViewerStore): ViewerStore => {
-  // Channel metadata is never persisted; strip it defensively so a foreign
-  // snapshot cannot inject a stale channel set past the metadata derivation.
+  // Defensive: a foreign snapshot must not inject a stale channel set.
   const p = { ...((persisted ?? {}) as Partial<ViewerStore>) };
   delete p.channels;
   delete p.channelIds;

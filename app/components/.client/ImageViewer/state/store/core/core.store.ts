@@ -16,9 +16,7 @@ export interface CoreSlice {
    *  views have had a chance to arrive. Not persisted. */
   sharedViewsLoaded: boolean;
   /** Whether view wiring (panel pointers, adoption, first-channel enable) has
-   *  run for this store instance. Not persisted, so a rehydrated store can
-   *  never satisfy it — view state survives a reload while the channel set
-   *  is still re-derived from metadata unconditionally. */
+   *  run for this store instance. Not persisted. */
   viewsInitialized: boolean;
 
   setError: (error: Error | null) => void;

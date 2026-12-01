@@ -82,8 +82,6 @@ const StoreEffects = ({
   const initChannelsState = useStore(store, select.initChannelsState);
   const sharedViewsLoaded = useStore(store, select.sharedViewsLoaded);
 
-  // Channel state is derived from the loader's metadata on every load and
-  // never persisted, so it cannot go stale — the derivation is idempotent.
   useEffect(() => {
     if (metadata && sharedViewsLoaded) {
       initChannelsState();

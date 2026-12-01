@@ -85,7 +85,7 @@ describe("viewerStorePartialize", () => {
     expect(viewerStorePartialize(state).layersStates).toEqual([]);
   });
 
-  it("does not persist channel metadata — the loader re-derives it on every open", () => {
+  test("does not persist channel metadata — the loader re-derives it on every open", () => {
     const state = makeStoreState({
       channels: { "ch-1": {} } as unknown as ViewerStore["channels"],
       channelIds: ["ch-1"],
@@ -105,7 +105,7 @@ describe("viewerStorePartialize", () => {
     expect(result.imagePanels).toEqual([0, 1, 2]);
   });
 
-  it("v7 → v8 strips persisted channel metadata from older snapshots", () => {
+  test("v7 → v8 strips persisted channel metadata from older snapshots", () => {
     const migrated = viewerStoreMigrate(
       { channels: { "ch-1": {} }, channelIds: ["ch-1"], selectedChannelId: "ch-1" },
       7,

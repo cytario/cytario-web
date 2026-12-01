@@ -123,8 +123,7 @@ describe("rehydrated channel state", () => {
     first.getState().setChannelColor("DAPI" as never, [12, 0, 255, 255]);
     flushPersistence();
 
-    // Session 2: the loader now reports the ten-channel set. The persisted
-    // DAPI settings survive; FITC's slot does not exist in the new set.
+    // Session 2: the loader now reports the ten-channel set.
     const second = createViewerStore(STORE_KEY, "user-a");
     await loadImage(second, tenChannelImage);
 
@@ -138,7 +137,28 @@ describe("rehydrated channel state", () => {
     // The panel must keep the user's preset, not adopt a fresh default
     // appended past it.
     expect(preset?.author).toBe("user-a");
-    expect(preset?.channels["FITC"]).toBeUndefined();
+  });
+
+  test("a re-derivation that drops a channel leaves presets untouched, so nothing syncs to shared views", async () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(store, tenChannelImage);
+    await store.getState().setChannelVisibility("FITC" as never, true);
+    const layersStatesBefore = store.getState().layersStates;
+
+    const renamed = {
+      ...tenChannelImage,
+      Pixels: {
+        ...tenChannelImage.Pixels,
+        Channels: tenChannelNames.map((name, i) => ({
+          ID: `Channel:${i}`,
+          Name: name === "FITC" ? "FITC-new" : name,
+        })),
+      },
+    } as Image;
+    await loadImage(store, renamed);
+
+    expect(store.getState().layersStates).toBe(layersStatesBefore);
+    expect(store.getState().channelIds).toContain("FITC-new");
   });
 
   test("channel state is derived on every load — a same-session metadata change is picked up without any staleness check", async () => {
