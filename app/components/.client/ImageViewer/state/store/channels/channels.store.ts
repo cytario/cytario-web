@@ -92,6 +92,58 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
     }
   };
 
+  /** Shows the first channel (or the brightfield RGB group) on each given
+   *  preset. Writes the presets directly: setChannelVisibility only targets
+   *  the active panel and its action name triggers auto-fork. */
+  const enableDefaultChannels = async (
+    presetIndices: number[],
+    firstChannelKey: string,
+  ): Promise<void> => {
+    const bfGroup = detectBrightfieldGroup(get().channelIds);
+    const keys = bfGroup ? [bfGroup.red, bfGroup.green, bfGroup.blue] : [firstChannelKey];
+
+    const setVisibility = (keysToSet: string[], isVisible: boolean, actionName: string) =>
+      set(
+        (viewerStore) => {
+          for (const presetIndex of presetIndices) {
+            const layerState = viewerStore.layersStates[presetIndex];
+            if (!layerState) continue;
+            for (const key of keysToSet) {
+              (layerState.channels[key] ??= {}).isVisible = isVisible;
+            }
+          }
+        },
+        false,
+        actionName,
+      );
+
+    setVisibility(keys, true, "enableDefaultChannels");
+    await Promise.all(keys.map((key) => initChannelStats(key)));
+
+    const failed = keys.filter((key) => !get().channels[key]?.isInitialized);
+    if (failed.length > 0) {
+      setVisibility(failed, false, "enableDefaultChannels/stats/error");
+    }
+    if (!bfGroup || failed.length > 0) return;
+
+    // Brightfield renders over the full domain, not the percentile contrast.
+    set(
+      (viewerStore) => {
+        for (const key of keys) {
+          const channel = viewerStore.channels[key];
+          channel.contrastLimits = [...channel.domain] as ByteDomain;
+          for (const presetIndex of presetIndices) {
+            const layerState = viewerStore.layersStates[presetIndex];
+            if (!layerState) continue;
+            (layerState.channels[key] ??= {}).contrastLimits = [...channel.domain] as ByteDomain;
+          }
+        }
+      },
+      false,
+      "enableDefaultChannels/brightfield",
+    );
+  };
+
   return {
     selectedChannelId: null,
     channels: {},
@@ -178,27 +230,28 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
         "initChannelsStateViews",
       );
 
-      const activeImagePanelIndex = get().imagePanels[0]!;
-      const layerState = get().layersStates[activeImagePanelIndex];
-      if (layerState?.shared) {
-        get().setActivePresetIndex(activeImagePanelIndex);
-        return;
+      const firstPresetIndex = get().imagePanels[0]!;
+      if (get().layersStates[firstPresetIndex]?.shared) {
+        get().setActivePresetIndex(firstPresetIndex);
       }
 
-      // Settings for vanished channels must not count as visible, hence the resolved state.
-      const resolvedChannels = resolveChannelsState(
-        get().channels,
-        layerState?.channels,
-        get().channelIds,
-      );
-      const hasVisibleChannel = Object.values(resolvedChannels ?? {}).some(
-        (config) => config.isVisible,
-      );
-      if (hasVisibleChannel) return;
+      // Shared presets are left alone: rewriting them on load would sync to
+      // S3 or fork a peer's view.
+      const wired = get();
+      const blankPresetIndices = [...new Set(wired.imagePanels)].filter((presetIndex) => {
+        const layerState = wired.layersStates[presetIndex];
+        if (!layerState || layerState.shared) return false;
+        // Resolved, so settings for vanished channels do not count as visible.
+        const resolvedChannels = resolveChannelsState(
+          wired.channels,
+          layerState.channels,
+          wired.channelIds,
+        );
+        return !Object.values(resolvedChannels ?? {}).some((config) => config.isVisible);
+      });
+      if (blankPresetIndices.length === 0) return;
 
-      const bfGroup = detectBrightfieldGroup(get().channelIds);
-      const initKey = bfGroup ? BRIGHTFIELD_GROUP_ID : firstChannelKey;
-      void get().setChannelVisibility(initKey as keyof ChannelsStateColumns, true);
+      void enableDefaultChannels(blankPresetIndices, firstChannelKey);
     },
 
     addChannelsState: () => {

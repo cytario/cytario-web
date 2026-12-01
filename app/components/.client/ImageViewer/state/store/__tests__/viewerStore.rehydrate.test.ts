@@ -4,7 +4,7 @@ import { Image, Loader } from "../core/ome.tif.types";
 import { viewerStorePartialize } from "../core/persistence";
 import { createViewerStore } from "../createViewerStore";
 import { select } from "../selectors";
-import type { ViewState } from "../types";
+import { createDefaultLayersStateEntry, type ViewState } from "../types";
 
 // Channel metadata is never persisted — the loader re-derives it from the
 // image on every open. These pin that contract: a persisted snapshot carries
@@ -12,7 +12,13 @@ import type { ViewState } from "../types";
 // rebuilt from whatever the loader currently reports.
 const STORE_KEY = "ViewerStore-rehydrate-test";
 
-const mockLoader = () =>
+const mockLoader = (
+  getRaster: () => Promise<unknown> = async () => ({
+    data: new Uint16Array(64 * 64).fill(1000),
+    width: 64,
+    height: 64,
+  }),
+) =>
   [
     {
       type: "tiff",
@@ -21,13 +27,7 @@ const mockLoader = () =>
       shape: [1, 10, 1, 512, 512],
       labels: ["t", "c", "z", "y", "x"],
       tileSize: 512,
-      // initChannelStats awaits getRaster before a channel's visibility
-      // sticks; a resolving response keeps the real enable sequence in play.
-      getRaster: async () => ({
-        data: new Uint16Array(64 * 64).fill(1000),
-        width: 64,
-        height: 64,
-      }),
+      getRaster,
     },
   ] as unknown as Loader;
 
@@ -83,13 +83,13 @@ const tenChannelImage = {
 const loadImage = async (
   store: ReturnType<typeof createViewerStore>,
   image: Image,
+  loader: Loader = mockLoader(),
 ): Promise<void> => {
   store.getState().setMetadata(image);
-  store.getState().setLoader(mockLoader());
+  store.getState().setLoader(loader);
   store.getState().setSharedViewsLoaded(true);
   await store.getState().initChannelsState();
-  // The initial branch enables the first channel via setChannelVisibility,
-  // which awaits stats — let that settle.
+  // The default-channel enable awaits stats — let that settle.
   await vi.advanceTimersByTimeAsync(0);
 };
 
@@ -285,5 +285,80 @@ describe("rehydrated channel state", () => {
     // All persisted channel ids are gone; the first real channel must still
     // be enabled.
     expect(merged?.["DAPI"]?.isVisible).toBe(true);
+  });
+});
+
+describe("blank-preset rescue on load", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+    vi.useFakeTimers();
+  });
+
+  const imageWithChannels = (names: string[]) =>
+    ({
+      ...tenChannelImage,
+      Pixels: {
+        ...tenChannelImage.Pixels,
+        SizeC: names.length,
+        Channels: names.map((name, i) => ({ ID: `Channel:${i}`, Name: name })),
+      },
+    }) as Image;
+
+  const preset = (
+    channels: Record<string, { isVisible: boolean }>,
+    overrides: { shared?: boolean } = {},
+  ) => ({ ...createDefaultLayersStateEntry("user-a"), channels, ...overrides });
+
+  test("every blank panel in a split view gets the first channel, not only the first panel", async () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    store.setState({
+      layersStates: [preset({ DAPI: { isVisible: true } }), preset({ Gone: { isVisible: true } })],
+      imagePanels: [0, 1],
+      imagePanelIndex: 0,
+    });
+
+    await loadImage(store, imageWithChannels(["DAPI", "FITC"]));
+
+    const [first, second] = store.getState().layersStates;
+    expect(first.channels).toEqual({ DAPI: { isVisible: true } });
+    expect(second.channels["DAPI"]?.isVisible).toBe(true);
+  });
+
+  test("a blank shared preset is left untouched", async () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    store.setState({
+      layersStates: [preset({ Gone: { isVisible: true } }, { shared: true })],
+      imagePanels: [0],
+      imagePanelIndex: 0,
+    });
+
+    await loadImage(store, imageWithChannels(["DAPI", "FITC"]));
+
+    expect(store.getState().layersStates[0].channels).toEqual({ Gone: { isVisible: true } });
+  });
+
+  test("a brightfield image enables the RGB group over its full domain", async () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(store, imageWithChannels(["Red", "Green", "Blue"]));
+
+    const state = store.getState();
+    const presetChannels = state.layersStates[state.imagePanels[0]].channels;
+    for (const key of ["Red", "Green", "Blue"]) {
+      expect(presetChannels[key]?.isVisible).toBe(true);
+      expect(presetChannels[key]?.contrastLimits).toEqual(state.channels[key].domain);
+    }
+  });
+
+  test("a channel whose stats fail is not left visible", async () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    const failingLoader = mockLoader(async () => {
+      throw new Error("decode failed");
+    });
+
+    await loadImage(store, imageWithChannels(["DAPI", "FITC"]), failingLoader);
+
+    const state = store.getState();
+    expect(state.layersStates[state.imagePanels[0]].channels["DAPI"]?.isVisible).toBe(false);
   });
 });
