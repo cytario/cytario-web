@@ -176,10 +176,7 @@ export const viewerStorePartialize = (state: ViewerStore): PersistedViewerState 
  * layerState and silently falls back to channel defaults.
  */
 export const viewerStoreMerge = (persisted: unknown, current: ViewerStore): ViewerStore => {
-  // Defensive: a foreign snapshot must not inject a stale channel set.
-  const p = { ...((persisted ?? {}) as Partial<ViewerStore>) };
-  delete p.channels;
-  delete p.channelIds;
+  const p = (persisted ?? {}) as Partial<ViewerStore>;
   const max = Array.isArray(p.layersStates) ? p.layersStates.length : 0;
   const panels = (p.imagePanels ?? []).filter((i) => i >= 0 && i < max);
   const imagePanels = panels.length > 0 ? panels : max > 0 ? [0] : [];
