@@ -1,6 +1,7 @@
 import type { SupportedDtype } from "@vivjs/types";
 
 import type { Image, Loader } from "./ome.tif.types";
+import { getImageSize } from "./viewport.store";
 import { getDtypeMax } from "../../../utils/getDtypeMax";
 import type { ByteDomain, ViewerSlice } from "../types";
 
@@ -15,12 +16,16 @@ export interface CoreSlice {
    *  failure). Gates channel-state init so it doesn't fire before peer-shared
    *  views have had a chance to arrive. Not persisted. */
   sharedViewsLoaded: boolean;
+  /** Whether view wiring (panel pointers, adoption, first-channel enable) has
+   *  run for this store instance. Not persisted. */
+  viewsInitialized: boolean;
 
   setError: (error: Error | null) => void;
   setMetadata: (metadata: Image) => void;
   setLoader: (loader: Loader) => void;
   setIsViewerLoading: (val: boolean) => void;
   setSharedViewsLoaded: (val: boolean) => void;
+  setViewsInitialized: (val: boolean) => void;
 }
 
 /** Core image lifecycle: loader, metadata, dtype value range, load/error flags. */
@@ -31,6 +36,7 @@ export const createCoreSlice: ViewerSlice<CoreSlice> = (set) => ({
   error: null,
   isViewerLoading: true,
   sharedViewsLoaded: false,
+  viewsInitialized: false,
 
   setError: (error) =>
     set(
@@ -45,6 +51,13 @@ export const createCoreSlice: ViewerSlice<CoreSlice> = (set) => ({
     set(
       (viewerStore) => {
         viewerStore.metadata = metadata;
+        // A view framed for another extent is dropped so the panel re-fits.
+        const [width, height] = getImageSize(metadata);
+        const framedFor = viewerStore.viewStateImageSize;
+        if (framedFor?.[0] !== width || framedFor?.[1] !== height) {
+          viewerStore.viewStateActive = null;
+          viewerStore.viewStateImageSize = null;
+        }
       },
       false,
       "setMetadata",
@@ -85,5 +98,14 @@ export const createCoreSlice: ViewerSlice<CoreSlice> = (set) => ({
       },
       false,
       "setSharedViewsLoaded",
+    ),
+
+  setViewsInitialized: (val) =>
+    set(
+      (viewerStore) => {
+        viewerStore.viewsInitialized = val;
+      },
+      false,
+      "setViewsInitialized",
     ),
 });

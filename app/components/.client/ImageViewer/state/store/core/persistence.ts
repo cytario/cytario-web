@@ -7,7 +7,8 @@ import { DEFAULT_ANNOTATIONS_OPACITY } from "~/utils/annotationDefaults";
 import { createMigrate } from "~/utils/persistMigration";
 
 /** The subset of viewer state persisted to localStorage — the single source of
- *  truth for both the migrate fallback and `createViewerStore`'s `partialize`. */
+ *  truth for both the migrate fallback and `createViewerStore`'s `partialize`.
+ *  Channel metadata is derived from the loader on every open, never persisted. */
 type PersistedViewerState = Pick<
   ViewerStore,
   | "currentUserId"
@@ -15,9 +16,8 @@ type PersistedViewerState = Pick<
   | "imagePanelIndex"
   | "imagePanels"
   | "layersStates"
-  | "channels"
-  | "channelIds"
   | "viewStateActive"
+  | "viewStateImageSize"
   | "annotationClasses"
   | "annotationActiveClass"
 >;
@@ -28,9 +28,8 @@ const VIEWER_FALLBACK_STATE: PersistedViewerState = {
   imagePanelIndex: -1,
   imagePanels: [],
   layersStates: [],
-  channels: {},
-  channelIds: [],
   viewStateActive: null,
+  viewStateImageSize: null,
   annotationClasses: {},
   annotationActiveClass: null,
 };
@@ -133,6 +132,13 @@ export const viewerStoreMigrate = createMigrate<PersistedViewerState>(
         annotationClasses: { [LEGACY_CLASSES_KEY]: classes },
       } as PersistedViewerState;
     },
+    7: (state) => {
+      const s = state as Record<string, unknown> & Partial<PersistedViewerState>;
+      const rest = { ...s };
+      delete rest.channels;
+      delete rest.channelIds;
+      return rest as PersistedViewerState;
+    },
   },
   VIEWER_FALLBACK_STATE,
 );
@@ -155,9 +161,8 @@ export const viewerStorePartialize = (state: ViewerStore): PersistedViewerState 
     imagePanelIndex: state.imagePanelIndex,
     imagePanels: state.imagePanels.map(remapPointer),
     layersStates: own,
-    channels: state.channels,
-    channelIds: state.channelIds,
     viewStateActive: state.viewStateActive,
+    viewStateImageSize: state.viewStateImageSize,
     annotationClasses: state.annotationClasses,
     annotationActiveClass: state.annotationActiveClass,
   };

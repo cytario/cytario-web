@@ -29,6 +29,9 @@ const assetUrlPlugin = () => ({
 
 export default defineConfig({
   plugins: [tsconfigPaths(), assetUrlPlugin()],
+  define: {
+    __BUILD_ID__: JSON.stringify("test"),
+  },
   resolve: {
     // A git worktree's node_modules is a symlink into the sibling checkout;
     // resolving realpaths would move every dependency outside the vite root

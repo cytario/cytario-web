@@ -13,6 +13,7 @@ describe("selectors", () => {
     metadata: null,
     viewStatePreview: null,
     viewStateActive: null,
+    viewStateImageSize: null,
     imagePanelIndex: 0,
     imagePanels: [0],
     channels: {
@@ -107,7 +108,10 @@ describe("selectors", () => {
     initChannelStats: vi.fn(),
     setActiveImagePanelId: vi.fn(),
     addImagePanel: vi.fn(),
+    initChannelsState: vi.fn(),
     addChannelsState: vi.fn(),
+    viewsInitialized: false,
+    setViewsInitialized: vi.fn(),
     removeChannelsState: vi.fn(),
     setActivePresetIndex: vi.fn(),
     setViewName: vi.fn(),

@@ -79,15 +79,14 @@ const StoreEffects = ({
   children: ReactNode;
 }) => {
   const metadata = useStore(store, select.metadata);
-  const channelsState = useStore(store, select.channelsState);
-  const addChannelsState = useStore(store, select.addChannelsState);
+  const initChannelsState = useStore(store, select.initChannelsState);
   const sharedViewsLoaded = useStore(store, select.sharedViewsLoaded);
 
   useEffect(() => {
-    if (!channelsState && metadata && sharedViewsLoaded) {
-      addChannelsState();
+    if (metadata && sharedViewsLoaded) {
+      initChannelsState();
     }
-  }, [metadata, channelsState, addChannelsState, sharedViewsLoaded]);
+  }, [metadata, initChannelsState, sharedViewsLoaded]);
 
   const ensureLoaded = useRef(ensureViewerLoaded);
   useEffect(() => {

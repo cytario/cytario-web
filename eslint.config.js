@@ -43,6 +43,7 @@ export default [
         ...globals.es2021,
         React: "readonly",
         JSX: "readonly",
+        __BUILD_ID__: "readonly",
       },
     },
     plugins: {

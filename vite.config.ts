@@ -24,6 +24,10 @@ const localDevelopment = buildLocalDevelopmentConfig(localPaths);
 export default defineConfig({
   plugins: [cytarioPlugins(), tailwindcss(), reactRouter(), tsconfigPaths()],
 
+  define: {
+    __BUILD_ID__: JSON.stringify(new Date().toISOString()),
+  },
+
   resolve: {
     ...localDevelopment.resolve,
     // A file:-linked plugin (local harness, paired CI) resolves its own

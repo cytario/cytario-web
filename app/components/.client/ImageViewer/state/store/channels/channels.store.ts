@@ -1,8 +1,16 @@
 import type { ToastData } from "@cytario/design";
 import { castDraft } from "immer";
 
+import {
+  type ChannelStats,
+  getChannelStatsFingerprint,
+  readCachedChannelStats,
+  writeCachedChannelStats,
+} from "./channelStatsCache";
 import { getInitialChannelsState } from "./getInitialChannelsState";
 import { getSelectionStats } from "../../../utils/getSelectionStats";
+import type { Loader } from "../core/ome.tif.types";
+import { resolveChannelsState } from "../selectors";
 import {
   BRIGHTFIELD_GROUP_ID,
   ByteDomain,
@@ -12,6 +20,7 @@ import {
   detectBrightfieldGroup,
   RGB,
   RGBA,
+  Selection,
   ViewerSlice,
 } from "../types";
 
@@ -22,6 +31,7 @@ export interface ChannelsSlice {
 
   setSelectedChannelId: (selectedChannelId: keyof ChannelsState | null) => void;
   initChannelStats: (key: string) => Promise<boolean>;
+  initChannelsState: () => void;
   addChannelsState: () => void;
   setContrastLimits: (contrastLimits: ByteDomain) => void;
   resetContrastLimits: () => void;
@@ -44,7 +54,27 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
   const getShowToast = (): ((toast: Omit<ToastData, "id">) => void) | undefined =>
     (api as unknown as { __showToast?: typeof getShowToast }).__showToast;
 
-  const initChannelStats = async (key: string): Promise<boolean> => {
+  let statsFingerprint: string | null = null;
+  let cachedStats: Promise<Record<string, ChannelStats>> = Promise.resolve({});
+  const statsInFlight = new Map<string, Promise<boolean>>();
+
+  /** Cached stats for the current fingerprint, else a raster read that is then cached. */
+  const loadChannelStats = async (
+    key: string,
+    selection: Selection,
+    loader: Loader,
+  ): Promise<ChannelStats> => {
+    const fingerprint = statsFingerprint;
+    const cached = (await cachedStats)[key];
+    if (cached) return cached;
+    const stats = await getSelectionStats({ loader, selection });
+    if (fingerprint && fingerprint === statsFingerprint) {
+      void writeCachedChannelStats(get().id, fingerprint, key, stats);
+    }
+    return stats;
+  };
+
+  const requestChannelStats = async (key: string): Promise<boolean> => {
     const state = get();
     if (!state.loader) return false;
     const channel = state.channels[key];
@@ -59,14 +89,16 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
     );
 
     try {
-      const { domain, contrastLimits, histogram } = await getSelectionStats({
-        loader: state.loader,
-        selection: channel.selection,
-      });
+      const { domain, contrastLimits, histogram } = await loadChannelStats(
+        key,
+        channel.selection,
+        state.loader,
+      );
 
       set(
         (viewerStore) => {
           const c = viewerStore.channels[key];
+          if (!c) return;
           c.isInitialized = true;
           c.isLoading = false;
           c.domain = castDraft(domain);
@@ -80,7 +112,8 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
     } catch (error) {
       set(
         (viewerStore) => {
-          viewerStore.channels[key].isLoading = false;
+          const c = viewerStore.channels[key];
+          if (c) c.isLoading = false;
         },
         false,
         "initChannelStats/error",
@@ -88,6 +121,147 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
       getShowToast()?.({ variant: "error", message: describeStatsError(error) });
       return false;
     }
+  };
+
+  const initChannelStats = (key: string): Promise<boolean> => {
+    const inFlight = statsInFlight.get(key);
+    if (inFlight) return inFlight;
+    const request = requestChannelStats(key).finally(() => statsInFlight.delete(key));
+    statsInFlight.set(key, request);
+    return request;
+  };
+
+  /** Stats for every channel visible in any panel; restored presets need them to render. */
+  const loadVisibleChannelStats = () => {
+    const state = get();
+    const visible = new Set<string>();
+    for (const presetIndex of new Set(state.imagePanels)) {
+      const layerState = state.layersStates[presetIndex];
+      if (!layerState) continue;
+      for (const id of state.channelIds) {
+        if (layerState.channels[id]?.isVisible) visible.add(id);
+      }
+    }
+    for (const id of visible) {
+      if (!state.channels[id]?.isInitialized) void initChannelStats(id);
+    }
+  };
+
+  /** Shows the first channel (or the brightfield RGB group) on each given
+   *  preset. Writes the presets directly: setChannelVisibility only targets
+   *  the active panel and its action name triggers auto-fork. */
+  const enableDefaultChannels = async (
+    presetIndices: number[],
+    firstChannelKey: string,
+  ): Promise<void> => {
+    const bfGroup = detectBrightfieldGroup(get().channelIds);
+    const keys = bfGroup ? [bfGroup.red, bfGroup.green, bfGroup.blue] : [firstChannelKey];
+
+    const setVisibility = (keysToSet: string[], isVisible: boolean, actionName: string) =>
+      set(
+        (viewerStore) => {
+          for (const presetIndex of presetIndices) {
+            const layerState = viewerStore.layersStates[presetIndex];
+            if (!layerState) continue;
+            for (const key of keysToSet) {
+              (layerState.channels[key] ??= {}).isVisible = isVisible;
+            }
+          }
+        },
+        false,
+        actionName,
+      );
+
+    setVisibility(keys, true, "enableDefaultChannels");
+    await Promise.all(keys.map((key) => initChannelStats(key)));
+
+    const failed = keys.filter((key) => !get().channels[key]?.isInitialized);
+    if (failed.length > 0) {
+      setVisibility(failed, false, "enableDefaultChannels/stats/error");
+    }
+    if (!bfGroup || failed.length > 0) return;
+
+    // Brightfield renders over the full domain, not the percentile contrast.
+    set(
+      (viewerStore) => {
+        for (const key of keys) {
+          const channel = viewerStore.channels[key];
+          channel.contrastLimits = [...channel.domain] as ByteDomain;
+          for (const presetIndex of presetIndices) {
+            const layerState = viewerStore.layersStates[presetIndex];
+            if (!layerState) continue;
+            (layerState.channels[key] ??= {}).contrastLimits = [...channel.domain] as ByteDomain;
+          }
+        }
+      },
+      false,
+      "enableDefaultChannels/brightfield",
+    );
+  };
+
+  /** Panel pointers, view adoption and the blank-preset rescue. */
+  const wireViews = (firstChannelKey: string) => {
+    const postState = get();
+    const ownSharedIdx = postState.layersStates.findIndex(
+      (layerState) => layerState.shared && layerState.author === postState.currentUserId,
+    );
+    const ownIdx = postState.layersStates.findIndex(
+      (layerState) => layerState.author === postState.currentUserId,
+    );
+    const peerSharedIdx =
+      ownIdx >= 0 ? -1 : postState.layersStates.findIndex((layerState) => layerState.shared);
+
+    set(
+      (viewerStore) => {
+        let activeImagePanelIndex: number;
+        if (ownSharedIdx >= 0) {
+          activeImagePanelIndex = ownSharedIdx;
+        } else if (ownIdx >= 0) {
+          activeImagePanelIndex = ownIdx;
+        } else if (peerSharedIdx >= 0) {
+          activeImagePanelIndex = peerSharedIdx;
+        } else {
+          viewerStore.layersStates.push(createDefaultLayersStateEntry(viewerStore.currentUserId));
+          activeImagePanelIndex = viewerStore.layersStates.length - 1;
+        }
+        // Rehydrated panel pointers (e.g. a split view) win over adoption.
+        const existing = viewerStore.imagePanels.filter(
+          (index) => index >= 0 && index < viewerStore.layersStates.length,
+        );
+        if (existing.length > 0) {
+          viewerStore.imagePanels = existing;
+          viewerStore.imagePanelIndex = Math.min(viewerStore.imagePanelIndex, existing.length - 1);
+          return;
+        }
+        viewerStore.imagePanelIndex = 0;
+        viewerStore.imagePanels = [activeImagePanelIndex];
+      },
+      false,
+      "initChannelsStateViews",
+    );
+
+    const firstPresetIndex = get().imagePanels[0]!;
+    if (get().layersStates[firstPresetIndex]?.shared) {
+      get().setActivePresetIndex(firstPresetIndex);
+    }
+
+    // Shared presets are left alone: rewriting them on load would sync to
+    // S3 or fork a peer's view.
+    const wired = get();
+    const blankPresetIndices = [...new Set(wired.imagePanels)].filter((presetIndex) => {
+      const layerState = wired.layersStates[presetIndex];
+      if (!layerState || layerState.shared) return false;
+      // Resolved, so settings for vanished channels do not count as visible.
+      const resolvedChannels = resolveChannelsState(
+        wired.channels,
+        layerState.channels,
+        wired.channelIds,
+      );
+      return !Object.values(resolvedChannels ?? {}).some((config) => config.isVisible);
+    });
+    if (blankPresetIndices.length === 0) return;
+
+    void enableDefaultChannels(blankPresetIndices, firstChannelKey);
   };
 
   return {
@@ -106,59 +280,50 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
 
     initChannelStats,
 
-    addChannelsState: () => {
+    initChannelsState: () => {
       const state = get();
       if (!state.metadata || !state.loader?.length) return;
 
-      if (state.imagePanelIndex < 0) {
-        const { channelsState, channelIds, firstChannelKey } = getInitialChannelsState(
-          state.metadata,
-          state.loader,
-        );
+      const { channelsState, channelIds, firstChannelKey } = getInitialChannelsState(
+        state.metadata,
+        state.loader,
+      );
 
-        // Adoption order: the user's own shared view, else a peer's shared
-        // view (adopted read-only — the first write auto-forks it into the
-        // user's own views via withAutoFork), else a fresh default.
-        const sharedIdx = state.layersStates.findIndex(
-          (layerState) => layerState.shared && layerState.author === state.currentUserId,
-        );
-        const peerSharedIdx =
-          sharedIdx >= 0 ? -1 : state.layersStates.findIndex((layerState) => layerState.shared);
-        const defaultEntry = createDefaultLayersStateEntry(state.currentUserId);
-
-        set(
-          (viewerStore) => {
-            let activeImagePanelIndex: number;
-            if (sharedIdx >= 0) {
-              activeImagePanelIndex = sharedIdx;
-            } else if (peerSharedIdx >= 0) {
-              activeImagePanelIndex = peerSharedIdx;
-            } else {
-              viewerStore.layersStates.push(defaultEntry);
-              activeImagePanelIndex = viewerStore.layersStates.length - 1;
-            }
-            viewerStore.imagePanelIndex = 0;
-            viewerStore.imagePanels = [activeImagePanelIndex];
-            viewerStore.selectedChannelId = firstChannelKey;
-            viewerStore.channels = castDraft(channelsState);
-            viewerStore.channelIds = channelIds;
-          },
-          false,
-          "addChannelsStateInitial",
-        );
-
-        const activeImagePanelIndex = get().imagePanels[0]!;
-        const layerState = get().layersStates[activeImagePanelIndex];
-        if (layerState?.shared) {
-          get().setActivePresetIndex(activeImagePanelIndex);
-        } else {
-          const bfGroup = detectBrightfieldGroup(channelIds);
-          const initKey = bfGroup ? BRIGHTFIELD_GROUP_ID : firstChannelKey;
-          state.setChannelVisibility(initKey as keyof ChannelsStateColumns, true);
-        }
-        return;
+      // An unchanged fingerprint means the derived channels would be identical;
+      // keeping them keeps their loaded stats.
+      const fingerprint = getChannelStatsFingerprint(state.metadata, state.loader);
+      const keepChannels = fingerprint === statsFingerprint && state.channelIds.length > 0;
+      if (!keepChannels) {
+        statsFingerprint = fingerprint;
+        cachedStats = readCachedChannelStats(state.id, fingerprint);
       }
 
+      // Preset settings for channels missing from the new set are left in
+      // place: rendering resolves through channelIds, and rewriting presets
+      // here would sync the loss to shared views on S3.
+      set(
+        (viewerStore) => {
+          if (!keepChannels) {
+            viewerStore.channels = castDraft(channelsState);
+            viewerStore.channelIds = channelIds;
+          }
+          if (!channelIds.includes(viewerStore.selectedChannelId ?? "")) {
+            viewerStore.selectedChannelId = firstChannelKey;
+          }
+        },
+        false,
+        "initChannelsState",
+      );
+
+      // View wiring is first-run state: once per store instance, never on re-derivation.
+      if (!state.viewsInitialized) {
+        get().setViewsInitialized(true);
+        wireViews(firstChannelKey);
+      }
+      loadVisibleChannelStats();
+    },
+
+    addChannelsState: () => {
       const newPresetIndex = get().layersStates.length;
 
       set(
@@ -261,10 +426,10 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
           try {
             const results = await Promise.all(
               uninitialized.map((k) =>
-                getSelectionStats({
-                  loader: state.loader!,
-                  selection: state.channels[k].selection,
-                }).then((stats) => ({ key: k, ...stats })),
+                loadChannelStats(k, state.channels[k].selection, state.loader!).then((stats) => ({
+                  key: k,
+                  ...stats,
+                })),
               ),
             );
 
