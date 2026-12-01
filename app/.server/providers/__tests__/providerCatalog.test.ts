@@ -317,6 +317,25 @@ describe("providerCatalogSchema", () => {
     });
   });
 
+  test("parses allowedGroups on a compute provider (SRS-CY-45107/39707)", () => {
+    const withScope = {
+      ...CATALOG,
+      computeProviders: [
+        {
+          ...CATALOG.computeProviders[0],
+          allowedGroups: ["lab/team-a", "lab/team-b"],
+        },
+      ],
+    };
+    const catalog = providerCatalogSchema.parse(withScope);
+    expect(catalog.computeProviders[0].allowedGroups).toEqual(["lab/team-a", "lab/team-b"]);
+  });
+
+  test("a compute provider without allowedGroups degrades to org-wide (empty set), never deny-all (SRS-CY-45107/39707)", () => {
+    const catalog = providerCatalogSchema.parse(CATALOG);
+    expect(catalog.computeProviders[0].allowedGroups).toEqual([]);
+  });
+
   test("a compute-provider payload without registryPullSecrets still parses (scalar-only legacy shape)", () => {
     const catalog = providerCatalogSchema.parse(CATALOG);
     expect(catalog.computeProviders[0].typeSpecific.registryPullSecrets).toBeUndefined();

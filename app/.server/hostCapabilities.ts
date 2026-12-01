@@ -73,7 +73,7 @@ class HostCapabilitiesImpl implements HostCapabilities {
   }
 
   async computeConnections(): Promise<readonly ComputeConnectionProjection[]> {
-    const { authTokens, sessionId, organization } = requireRequestData();
+    const { identity, authTokens, sessionId, organization } = requireRequestData();
     if (!organization) return [];
     const portalToken = await exchangePortalAccessToken(
       sessionId,
@@ -81,8 +81,15 @@ class HostCapabilitiesImpl implements HostCapabilities {
       authTokens.accessToken,
     );
     const catalog = await getProviderCatalog(organization, portalToken);
+    // The projection type carries no allowedGroups by design, so the plugin
+    // cannot apply the access scope itself — this filter is the boundary.
     return catalog.computeProviders
-      .filter((p) => p.status === "connected")
+      .filter(
+        (p) =>
+          p.status === "connected" &&
+          (p.allowedGroups.length === 0 ||
+            p.allowedGroups.some((g) => identity?.groups.includes(g))),
+      )
       .map((p) => ({
         id: p.id,
         name: p.displayName,

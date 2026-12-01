@@ -132,6 +132,18 @@ export const computeProviderSchema = z.object({
     maxResources: z.record(z.string(), z.unknown()).nullable().optional(),
   }),
   status: z.enum(COMPUTE_PROVIDER_STATUSES),
+  /**
+   * The compute-provider access-scope entitlement: zero or more organization
+   * group paths a user must be a member of (at least one) to see this
+   * provider among the host's compute connections. An empty set means
+   * org-wide. The set is an attribute of the provider, not of a job, and is
+   * carried through the server-to-server lookup so the host can filter the
+   * provider per requesting user.
+   *
+   * Defaults to an empty array so a portal response that predates this field
+   * degrades to org-wide, never to deny-all.
+   */
+  allowedGroups: z.array(z.string()).default([]),
 });
 
 export const computeRoleSchema = z.object({

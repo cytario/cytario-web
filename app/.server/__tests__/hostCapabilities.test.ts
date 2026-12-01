@@ -90,6 +90,148 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
     );
   });
 
+  test("computeConnections filters providers by the caller's group scope, org-wide stays visible (SRS-CY-39707)", async () => {
+    getProviderCatalogMock.mockResolvedValue({
+      providerConnections: [],
+      providerRoles: [],
+      computeProviders: [
+        {
+          id: "cp-org",
+          providerConnectionId: "pc-1",
+          displayName: "Org-wide Cluster",
+          region: "eu-central-1",
+          type: "AWS_BATCH",
+          typeSpecific: {},
+          status: "connected",
+          allowedGroups: [],
+        },
+        {
+          id: "cp-scoped",
+          providerConnectionId: "pc-1",
+          displayName: "Scoped Cluster",
+          region: "eu-west-1",
+          type: "AWS_BATCH",
+          typeSpecific: {},
+          status: "connected",
+          allowedGroups: ["lab/team-a", "lab/team-b"],
+        },
+        {
+          id: "cp-other",
+          providerConnectionId: "pc-1",
+          displayName: "Foreign Cluster",
+          region: "us-east-1",
+          type: "AWS_BATCH",
+          typeSpecific: {},
+          status: "connected",
+          allowedGroups: ["other/team-c"],
+        },
+        {
+          id: "cp-drifted",
+          providerConnectionId: "pc-1",
+          displayName: "Drifted Cluster",
+          region: "eu-central-1",
+          type: "AWS_BATCH",
+          typeSpecific: {},
+          status: "drifted",
+          allowedGroups: [],
+        },
+      ],
+      computeRoles: [],
+      appCatalogs: [],
+    });
+
+    const projections = await withHostRequestContext(mockRequestData, async () =>
+      hostCapabilities.computeConnections(),
+    );
+
+    // The caller holds no groups: the org-wide provider stays, the scoped
+    // ones (including the drifted one) are gone — their names and regions
+    // never reach the plugin.
+    expect(projections).toHaveLength(1);
+    expect(projections[0]).toMatchObject({
+      id: "cp-org",
+      name: "Org-wide Cluster",
+      type: "AWS_BATCH",
+      region: "eu-central-1",
+    });
+    expect(JSON.stringify(projections)).not.toContain("Scoped Cluster");
+
+    getProviderCatalogMock.mockReset();
+  });
+
+  test("computeConnections shows a scoped provider to a member of one of its groups (SRS-CY-39707)", async () => {
+    getProviderCatalogMock.mockResolvedValue({
+      providerConnections: [],
+      providerRoles: [],
+      computeProviders: [
+        {
+          id: "cp-scoped",
+          providerConnectionId: "pc-1",
+          displayName: "Scoped Cluster",
+          region: "eu-west-1",
+          type: "AWS_BATCH",
+          typeSpecific: {},
+          status: "connected",
+          allowedGroups: ["lab/team-a", "lab/team-b"],
+        },
+      ],
+      computeRoles: [],
+      appCatalogs: [],
+    });
+
+    const scopedIdentity: Identity = {
+      ...mockIdentity,
+      groups: ["unrelated/team-x", "lab/team-b"],
+    };
+    const projections = await withHostRequestContext(
+      { ...mockRequestData, identity: scopedIdentity },
+      async () => hostCapabilities.computeConnections(),
+    );
+
+    expect(projections).toHaveLength(1);
+    expect(projections[0]).toMatchObject({ id: "cp-scoped", name: "Scoped Cluster" });
+
+    getProviderCatalogMock.mockReset();
+  });
+
+  test("computeConnections hides a provider mid-session when the identity's groups no longer intersect (SRS-CY-39707)", async () => {
+    getProviderCatalogMock.mockResolvedValue({
+      providerConnections: [],
+      providerRoles: [],
+      computeProviders: [
+        {
+          id: "cp-scoped",
+          providerConnectionId: "pc-1",
+          displayName: "Scoped Cluster",
+          region: "eu-west-1",
+          type: "AWS_BATCH",
+          typeSpecific: {},
+          status: "connected",
+          allowedGroups: ["lab/team-a"],
+        },
+      ],
+      computeRoles: [],
+      appCatalogs: [],
+    });
+
+    const entitled: Identity = { ...mockIdentity, groups: ["lab/team-a"] };
+    const revoked: Identity = { ...mockIdentity, groups: ["lab/team-b"] };
+
+    const before = await withHostRequestContext(
+      { ...mockRequestData, identity: entitled },
+      async () => hostCapabilities.computeConnections(),
+    );
+    expect(before).toHaveLength(1);
+
+    const after = await withHostRequestContext(
+      { ...mockRequestData, identity: revoked },
+      async () => hostCapabilities.computeConnections(),
+    );
+    expect(after).toHaveLength(0);
+
+    getProviderCatalogMock.mockReset();
+  });
+
   test("catalogConnections throws when called outside a request context", async () => {
     await expect(hostCapabilities.catalogConnections()).rejects.toThrow(
       "outside a request context",
