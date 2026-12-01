@@ -1,6 +1,7 @@
 import type { SupportedDtype } from "@vivjs/types";
 
 import type { Image, Loader } from "./ome.tif.types";
+import { getImageSize } from "./viewport.store";
 import { getDtypeMax } from "../../../utils/getDtypeMax";
 import type { ByteDomain, ViewerSlice } from "../types";
 
@@ -50,6 +51,13 @@ export const createCoreSlice: ViewerSlice<CoreSlice> = (set) => ({
     set(
       (viewerStore) => {
         viewerStore.metadata = metadata;
+        // A view framed for another extent is dropped so the panel re-fits.
+        const [width, height] = getImageSize(metadata);
+        const framedFor = viewerStore.viewStateImageSize;
+        if (framedFor?.[0] !== width || framedFor?.[1] !== height) {
+          viewerStore.viewStateActive = null;
+          viewerStore.viewStateImageSize = null;
+        }
       },
       false,
       "setMetadata",

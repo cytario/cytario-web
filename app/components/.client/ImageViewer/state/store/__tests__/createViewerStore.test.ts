@@ -80,6 +80,7 @@ describe("createViewerStore", () => {
       metadata: null,
       viewStatePreview: null,
       viewStateActive: null,
+      viewStateImageSize: null,
       imagePanelIndex: -1,
       imagePanels: [],
       channels: {},
@@ -319,6 +320,7 @@ describe("createViewerStore", () => {
       name: "test-image.tiff",
       shape: [1024, 1024, 3],
       dtype: "uint8",
+      Pixels: { SizeX: 1024, SizeY: 1024 },
     } as unknown as Image;
 
     expect(store.getState().metadata).toBeNull();
@@ -330,6 +332,7 @@ describe("createViewerStore", () => {
       name: "another-image.zarr",
       shape: [2048, 2048, 5],
       dtype: "uint16",
+      Pixels: { SizeX: 2048, SizeY: 2048 },
     } as unknown as Image;
 
     store.getState().setMetadata(newMetadata);

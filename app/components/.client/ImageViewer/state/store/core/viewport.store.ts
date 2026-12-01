@@ -1,8 +1,18 @@
+import type { Image } from "./ome.tif.types";
 import type { ViewerSlice, ViewState, CompositeTooltip, CanvasPopup } from "../types";
+
+export type ImageSize = [width: number, height: number];
+
+export const getImageSize = (metadata: Image): ImageSize => [
+  metadata.Pixels.SizeX,
+  metadata.Pixels.SizeY,
+];
 
 export interface ViewSlice {
   viewStatePreview: ViewState | null;
   viewStateActive: ViewState | null;
+  /** Image size `viewStateActive` was framed for; a mismatch on load discards it. */
+  viewStateImageSize: ImageSize | null;
   cursorPosition: { x: number; y: number } | null;
   /** Live pixel values under the cursor, keyed by channel id. Hot path — never persist. */
   pixelValues: Record<string, number>;
@@ -29,6 +39,7 @@ export interface ViewSlice {
 export const createViewSlice: ViewerSlice<ViewSlice> = (set) => ({
   viewStatePreview: null,
   viewStateActive: null,
+  viewStateImageSize: null,
   cursorPosition: null,
   pixelValues: {},
 
@@ -48,6 +59,9 @@ export const createViewSlice: ViewerSlice<ViewSlice> = (set) => ({
     set(
       (viewerStore) => {
         viewerStore.viewStateActive = viewStateActive;
+        if (viewerStore.metadata) {
+          viewerStore.viewStateImageSize = getImageSize(viewerStore.metadata);
+        }
         // The loader's pyramid level count bounds zoom-out; stamping it while
         // the loader is empty would clamp deck.gl's zoom to 0 and catapult the
         // first wheel tick. Keep the caller's bound (e.g. the fit literal's -10)

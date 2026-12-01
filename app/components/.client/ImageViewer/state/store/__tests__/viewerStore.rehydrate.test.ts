@@ -4,6 +4,7 @@ import { Image, Loader } from "../core/ome.tif.types";
 import { viewerStorePartialize } from "../core/persistence";
 import { createViewerStore } from "../createViewerStore";
 import { select } from "../selectors";
+import type { ViewState } from "../types";
 
 // Channel metadata is never persisted — the loader re-derives it from the
 // image on every open. These pin that contract: a persisted snapshot carries
@@ -195,6 +196,44 @@ describe("rehydrated channel state", () => {
     const merged = select.channelsState(state);
     expect(merged?.["DAPI"]?.isVisible).toBe(false);
     expect(merged?.["Cy5"]?.isVisible).toBe(true);
+  });
+
+  test("zoom and pan survive a reload of an image with the same extent", async () => {
+    const first = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(first, tenChannelImage);
+    first.getState().setViewStateActive({ zoom: -2, target: [1200, 3400] } as ViewState);
+    flushPersistence();
+
+    const second = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(second, tenChannelImage);
+
+    expect(second.getState().viewStateActive).toMatchObject({ zoom: -2, target: [1200, 3400] });
+  });
+
+  test("a view framed for a different image extent is discarded so the panel re-fits", async () => {
+    const first = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(first, twoChannelImage);
+    first.getState().setViewStateActive({ zoom: 1, target: [256, 256] } as ViewState);
+    flushPersistence();
+
+    const second = createViewerStore(STORE_KEY, "user-a");
+    expect(second.getState().viewStateActive).not.toBeNull();
+    await loadImage(second, tenChannelImage);
+
+    expect(second.getState().viewStateActive).toBeNull();
+    expect(second.getState().viewStateImageSize).toBeNull();
+  });
+
+  test("a view persisted without its image extent is discarded on load", () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    store.setState({
+      viewStateActive: { zoom: 0, target: [0, 0] } as unknown as ViewState,
+      viewStateImageSize: null,
+    });
+
+    store.getState().setMetadata(tenChannelImage);
+
+    expect(store.getState().viewStateActive).toBeNull();
   });
 
   test("a selection whose channel vanished clamps to the first channel", async () => {

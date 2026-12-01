@@ -17,6 +17,7 @@ type PersistedViewerState = Pick<
   | "imagePanels"
   | "layersStates"
   | "viewStateActive"
+  | "viewStateImageSize"
   | "annotationClasses"
   | "annotationActiveClass"
 >;
@@ -28,6 +29,7 @@ const VIEWER_FALLBACK_STATE: PersistedViewerState = {
   imagePanels: [],
   layersStates: [],
   viewStateActive: null,
+  viewStateImageSize: null,
   annotationClasses: {},
   annotationActiveClass: null,
 };
@@ -160,6 +162,7 @@ export const viewerStorePartialize = (state: ViewerStore): PersistedViewerState 
     imagePanels: state.imagePanels.map(remapPointer),
     layersStates: own,
     viewStateActive: state.viewStateActive,
+    viewStateImageSize: state.viewStateImageSize,
     annotationClasses: state.annotationClasses,
     annotationActiveClass: state.annotationActiveClass,
   };

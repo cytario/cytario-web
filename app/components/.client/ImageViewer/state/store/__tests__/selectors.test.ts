@@ -13,6 +13,7 @@ describe("selectors", () => {
     metadata: null,
     viewStatePreview: null,
     viewStateActive: null,
+    viewStateImageSize: null,
     imagePanelIndex: 0,
     imagePanels: [0],
     channels: {
