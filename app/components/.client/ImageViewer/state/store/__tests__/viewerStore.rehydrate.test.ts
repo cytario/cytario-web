@@ -216,6 +216,59 @@ describe("rehydrated channel state", () => {
     expect(merged?.["Cy5"]?.isVisible).toBe(true);
   });
 
+  test("a snapshot persisted with imagePanelIndex -1 heals on reload, keeping the saved view", async () => {
+    // Persisted shape seen on DEV: views present, no active panel.
+    const first = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(first, tenChannelImage);
+    await first.getState().setChannelVisibility("Cy5" as never, true);
+    first.getState().setChannelColor("Cy5" as never, [12, 0, 255, 255]);
+    first.getState().setActiveImagePanelId(-1);
+    flushPersistence();
+
+    const second = createViewerStore(STORE_KEY, "user-a");
+    expect(second.getState().imagePanelIndex).not.toBe(-1);
+    await loadImage(second, tenChannelImage);
+
+    const state = second.getState();
+    expect(state.imagePanels.length).toBeGreaterThan(0);
+    expect(state.imagePanelIndex).toBeGreaterThanOrEqual(0);
+    expect(state.imagePanelIndex).toBeLessThanOrEqual(state.imagePanels.length - 1);
+    const merged = select.channelsState(state);
+    expect(merged?.["Cy5"]?.isVisible).toBe(true);
+    expect(merged?.["Cy5"]?.color).toEqual([12, 0, 255]);
+  });
+
+  test("view wiring clamps a healed index of -1 to an active panel", async () => {
+    // The merge heals -1 before wiring runs, so reach the wiring clamp
+    // directly: set the broken shape (with a view present, so the
+    // rehydrated-pointers branch is taken) after the store is built.
+    const store = createViewerStore(STORE_KEY, "user-a");
+    store.setState({
+      imagePanels: [0],
+      imagePanelIndex: -1,
+      layersStates: [createDefaultLayersStateEntry("user-a")],
+    });
+
+    await loadImage(store, tenChannelImage);
+
+    const state = store.getState();
+    expect(state.imagePanels.length).toBeGreaterThan(0);
+    expect(state.imagePanelIndex).toBe(0);
+  });
+
+  test("selecting a preset while the active panel index is -1 activates panel 0", async () => {
+    const store = createViewerStore(STORE_KEY, "user-a");
+    await loadImage(store, tenChannelImage);
+
+    store.getState().setActiveImagePanelId(-1);
+    const presetIndex = store.getState().layersStates.findIndex((ls) => ls.author === "user-a");
+    store.getState().setActivePresetIndex(presetIndex);
+
+    const state = store.getState();
+    expect(state.imagePanelIndex).toBe(0);
+    expect(state.imagePanels[state.imagePanelIndex]).toBe(presetIndex);
+  });
+
   test("zoom and pan survive a reload of an image with the same extent", async () => {
     const first = createViewerStore(STORE_KEY, "user-a");
     await loadImage(first, tenChannelImage);

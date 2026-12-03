@@ -145,6 +145,55 @@ describe("viewerStorePartialize", () => {
     expect(merged.imagePanelIndex).toBe(-1);
   });
 
+  it("heals a persisted active panel index of -1 while panels exist", () => {
+    const persisted = makeStoreState({
+      imagePanelIndex: -1,
+      imagePanels: [0],
+      layersStates: [makeLayersState("user-a")],
+    });
+
+    const merged = viewerStoreMerge(persisted, makeStoreState());
+
+    expect(merged.imagePanels).toEqual([0]);
+    expect(merged.imagePanelIndex).toBe(0);
+  });
+
+  it("heals a persisted active panel index of -1 with empty imagePanels but own views present", () => {
+    const persisted = makeStoreState({
+      imagePanelIndex: -1,
+      imagePanels: [],
+      layersStates: [makeLayersState("user-a")],
+    });
+
+    const merged = viewerStoreMerge(persisted, makeStoreState());
+
+    expect(merged.imagePanels).toEqual([0]);
+    expect(merged.imagePanelIndex).toBe(0);
+  });
+
+  it("keeps -1 only when no panels exist at all", () => {
+    const persisted = makeStoreState({
+      imagePanelIndex: -1,
+      imagePanels: [],
+      layersStates: [],
+    });
+
+    const merged = viewerStoreMerge(persisted, makeStoreState());
+
+    expect(merged.imagePanels).toEqual([]);
+    expect(merged.imagePanelIndex).toBe(-1);
+  });
+
+  it("writes the healed invariant: no -1 while panels exist", () => {
+    const state = makeStoreState({
+      imagePanelIndex: -1,
+      imagePanels: [0],
+      layersStates: [makeLayersState("user-a")],
+    });
+
+    expect(viewerStorePartialize(state).imagePanelIndex).toBe(0);
+  });
+
   it("falls back to the default class registry when persisted shape is not a per-set record", () => {
     // Persisted by an older checkout as a flat array; the record-consuming
     // main code must not treat set ids as array indices.

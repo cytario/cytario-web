@@ -46,6 +46,11 @@ function describeStatsError(error: unknown): string {
   if (compression) {
     return `Cannot decode this image: TIFF compression ${compression[1]} is not supported.`;
   }
+  // geotiff's block cache reports a failed read as a bare "Request failed"
+  // whose aggregate entries are all undefined — the cause is dropped.
+  if (message === "Request failed") {
+    return "Cannot compute channel statistics: the image data could not be read.";
+  }
   return `Cannot compute channel statistics: ${message}`;
 }
 
@@ -67,7 +72,13 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
     const fingerprint = statsFingerprint;
     const cached = (await cachedStats)[key];
     if (cached) return cached;
-    const stats = await getSelectionStats({ loader, selection });
+    // Signal-carrying reads take the per-block read path, whose failures name
+    // the HTTP status instead of geotiff's causeless "Request failed".
+    const stats = await getSelectionStats({
+      loader,
+      selection,
+      signal: new AbortController().signal,
+    });
     if (fingerprint && fingerprint === statsFingerprint) {
       void writeCachedChannelStats(get().id, fingerprint, key, stats);
     }
@@ -230,7 +241,11 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
         );
         if (existing.length > 0) {
           viewerStore.imagePanels = existing;
-          viewerStore.imagePanelIndex = Math.min(viewerStore.imagePanelIndex, existing.length - 1);
+          // Panels exist, so one must be active.
+          viewerStore.imagePanelIndex = Math.min(
+            Math.max(viewerStore.imagePanelIndex, 0),
+            existing.length - 1,
+          );
           return;
         }
         viewerStore.imagePanelIndex = 0;
