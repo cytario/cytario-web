@@ -1,23 +1,42 @@
 import { BaseDecoder } from "geotiff";
 import { LRUCache } from "lru-cache";
+import { decompress } from "lzw-tiff-decoder";
 
+import { decodeJPEG2000 } from "./decodeJPEG2000";
 // eslint-disable-next-line import/default
 import DecoderWorkerUrl from "./decoder.worker.js?worker&url";
-import { WorkerPool } from "./workerPool";
+import { WorkerPool, type DecodeFallback } from "./workerPool";
+import { signalOfBuffer } from "../transport/bufferSignals";
 
 const DEFAULT_WORKER_POOL_SIZE = 8;
 /** Cached decoded blocks per image: ~256 MB of decoded pixel data. */
 const MAX_CACHE_BYTES = 256 * 1024 * 1024;
 const MAX_CACHE_ENTRY_BYTES = 64 * 1024 * 1024;
 
-// Lazy worker pool — instantiated on first decode so module load stays
-// side-effect free (test environments without Web Workers can import this
-// module just to register the decoder class).
+// The same decodes the worker runs, on the main thread — the pool's last
+// resort when no worker can start or stay alive, so a broken worker never
+// hangs the viewer.
+const mainThreadFallback: DecodeFallback = {
+  decode: async ({ buffer, maxUncompressedSize, decoderId }) => {
+    const bytes = new Uint8Array(buffer);
+    if (decoderId === "lzw-decoder") {
+      return (await decompress(bytes, maxUncompressedSize)).buffer as ArrayBuffer;
+    }
+    if (decoderId === "jp2k-decoder") {
+      return (await decodeJPEG2000(bytes)).pixels.buffer as ArrayBuffer;
+    }
+    throw new Error(`Unknown decoder type: ${decoderId}`);
+  },
+};
+
 let workerPool: WorkerPool | null = null;
-const getWorkerPool = (): WorkerPool => {
-  if (!workerPool) {
-    workerPool = new WorkerPool(DecoderWorkerUrl, DEFAULT_WORKER_POOL_SIZE);
-  }
+/**
+ * Starts the decode pool eagerly — the viewer's loader setup calls this
+ * before the first tile request, so worker script loads (which a request
+ * storm can abort) happen before, not during, the storm.
+ */
+export const ensureDecoderPool = (): WorkerPool => {
+  workerPool ??= new WorkerPool(DecoderWorkerUrl, DEFAULT_WORKER_POOL_SIZE, mainThreadFallback);
   return workerPool;
 };
 
@@ -59,7 +78,7 @@ export class GenericDecoder extends BaseDecoder {
   }
 
   /** Decodes a compressed image block via the worker pool, caching by content hash. */
-  async decodeBlock(inputBuffer: ArrayBuffer): Promise<ArrayBuffer> {
+  async decodeBlock(inputBuffer: ArrayBuffer, signal?: AbortSignal): Promise<ArrayBuffer> {
     if (!inputBuffer || inputBuffer.byteLength === 0) {
       throw new Error("Invalid input buffer: empty or null");
     }
@@ -72,11 +91,14 @@ export class GenericDecoder extends BaseDecoder {
     }
 
     try {
-      const outputBuffer = await getWorkerPool().runTask({
-        buffer: inputBuffer,
-        maxUncompressedSize: this.maxUncompressedSize,
-        decoderId: this.getDecoderId(),
-      });
+      const outputBuffer = await ensureDecoderPool().runTask(
+        {
+          buffer: inputBuffer,
+          maxUncompressedSize: this.maxUncompressedSize,
+          decoderId: this.getDecoderId(),
+        },
+        signal ?? signalOfBuffer(inputBuffer),
+      );
 
       bufferCache.set(bufferHash, outputBuffer);
       return outputBuffer;
