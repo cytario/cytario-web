@@ -230,7 +230,11 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
         );
         if (existing.length > 0) {
           viewerStore.imagePanels = existing;
-          viewerStore.imagePanelIndex = Math.min(viewerStore.imagePanelIndex, existing.length - 1);
+          // Panels exist, so one must be active.
+          viewerStore.imagePanelIndex = Math.min(
+            Math.max(viewerStore.imagePanelIndex, 0),
+            existing.length - 1,
+          );
           return;
         }
         viewerStore.imagePanelIndex = 0;

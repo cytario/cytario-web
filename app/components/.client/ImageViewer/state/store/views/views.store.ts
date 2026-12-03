@@ -144,6 +144,11 @@ export const createViewsSlice: ViewerSlice<ViewsSlice> = (set, get) => ({
 
     set(
       (draft) => {
+        // Panels exist, so one must be active — otherwise this rewrite
+        // misses and the selection does nothing.
+        if (draft.imagePanelIndex < 0 && draft.imagePanels.length > 0) {
+          draft.imagePanelIndex = 0;
+        }
         draft.imagePanels = draft.imagePanels.map((panel, index) =>
           index === draft.imagePanelIndex ? channelsStateIndex : panel,
         );
