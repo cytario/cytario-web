@@ -1,3 +1,4 @@
+import { recordRequestFailure } from "./SignalRoutedTiffSource";
 import type { SignedFetch } from "~/utils/signedFetch";
 
 /**
@@ -22,13 +23,25 @@ export class SigV4TiffClient {
   }
 
   async request({ headers, signal }: { headers?: HeadersInit; signal?: AbortSignal } = {}) {
-    const response = await this.signedFetch(this.url, {
-      headers: {
-        ...this.extraHeaders,
-        ...(headers as Record<string, string> | undefined),
-      },
-      signal,
-    });
+    let response: Awaited<ReturnType<SignedFetch>>;
+    try {
+      response = await this.signedFetch(this.url, {
+        headers: {
+          ...this.extraHeaders,
+          ...(headers as Record<string, string> | undefined),
+        },
+        signal,
+      });
+    } catch (error) {
+      // geotiff's block cache swallows the cause; this record is the only
+      // trace a stats-failure toast can name.
+      recordRequestFailure(this, error);
+      throw error;
+    }
+
+    if (!response.ok) {
+      recordRequestFailure(this, new Error(`HTTP ${response.status} reading ${this.url}`));
+    }
 
     return {
       ok: response.ok,

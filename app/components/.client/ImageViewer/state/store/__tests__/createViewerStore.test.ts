@@ -956,6 +956,34 @@ describe("createViewerStore", () => {
     });
   });
 
+  test("setChannelVisibility() names the recorded cause of a failed block read", async () => {
+    const showToast = vi.fn();
+    const store = createViewerStore("test-viewer-20g", "", showToast);
+
+    // geotiff's block cache reports a failed read as an AggregateError whose
+    // entries are all undefined; the transport carries the real cause in the
+    // message, so the store has nothing to unpack.
+    const aggregate = new Error("Request failed: HTTP 403 reading https://bucket/image.ome.tif");
+    Object.assign(aggregate, { errors: [undefined, undefined] });
+    vi.mocked(getSelectionStats).mockRejectedValue(aggregate);
+
+    store.setState({
+      imagePanelIndex: 0,
+      imagePanels: [0],
+      loader: [{}] as unknown as Loader,
+      channels: createMockChannels(),
+      layersStates: [createMockLayersState()],
+    });
+
+    await store.getState().setChannelVisibility("Green" as keyof ChannelsStateColumns, true);
+
+    expect(showToast).toHaveBeenCalledWith({
+      variant: "error",
+      message:
+        "Cannot compute channel statistics: Request failed: HTTP 403 reading https://bucket/image.ome.tif",
+    });
+  });
+
   test("setChannelColor()", () => {
     const store = createViewerStore("test-viewer-21");
 

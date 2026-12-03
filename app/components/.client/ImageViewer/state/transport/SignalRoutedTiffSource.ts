@@ -46,6 +46,26 @@ interface InFlightBlock {
 const BLOCK_SIZE = 64 * 1024;
 
 /**
+ * Most recent client-request failure, keyed by the client it went through.
+ * geotiff's block cache awaits its requests with allSettled and reports a
+ * failed read as an AggregateError of undefined entries, so this record is
+ * the only channel the real cause (e.g. the HTTP status of a failed range
+ * request) survives in.
+ */
+const lastRequestFailures = new WeakMap<object, Error>();
+
+/** The most recent client-request failure recorded for this client, if any. */
+export function getLastRequestFailure(client: object): Error | undefined {
+  return lastRequestFailures.get(client);
+}
+
+/** Records a client-request failure. Called by the client implementations,
+ *  which are the only code that sees the failing response. */
+export function recordRequestFailure(client: object, error: unknown): void {
+  lastRequestFailures.set(client, error instanceof Error ? error : new Error(String(error)));
+}
+
+/**
  * Sends tile reads straight to the client, everything else through geotiff's
  * block cache, and merges the single-strip reads of one raster call.
  *
@@ -73,8 +93,17 @@ export class SignalRoutedTiffSource implements TiffSource {
   }
 
   fetch(slices: Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]> {
-    if (!signal) return this.blockedSource.fetch(slices);
+    if (signal) return this.fetchRouted(slices, signal);
 
+    // Signal-less reads go through geotiff's block cache, whose failures are
+    // AggregateErrors of undefined entries; carry the recorded client cause
+    // so the caller can name it instead of the bare "Request failed".
+    return this.blockedSource.fetch(slices).catch((error: unknown) => {
+      throw attachRecordedCause(this.client, error);
+    });
+  }
+
+  private fetchRouted(slices: Slice[], signal: AbortSignal): Promise<ArrayBuffer[]> {
     let batch = this.batches.get(signal);
     if (!batch) {
       batch = { signal, slices: [], deferred: [] };
@@ -220,6 +249,20 @@ export class SignalRoutedTiffSource implements TiffSource {
     }
     return await response.getData();
   }
+}
+
+/**
+ * Carries the recorded client failure onto a causeless block-cache error so
+ * its message names the real cause. A non-geotiff error passes through
+ * untouched; without a recorded cause the message stays as geotiff wrote it.
+ */
+function attachRecordedCause(client: object, error: unknown): unknown {
+  if (!(error instanceof Error) || error.message !== "Request failed") return error;
+  const recorded = getLastRequestFailure(client);
+  if (recorded) {
+    error.message = `${error.message}: ${recorded.message}`;
+  }
+  return error;
 }
 
 /** Concatenates block chunks into one strip-length buffer. */
