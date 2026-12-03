@@ -158,7 +158,10 @@ export const viewerStorePartialize = (state: ViewerStore): PersistedViewerState 
   return {
     currentUserId: state.currentUserId,
     selectedChannelId: state.selectedChannelId,
-    imagePanelIndex: state.imagePanelIndex,
+    // Write the same invariant the merge heals: a panel list without an
+    // active panel is a broken snapshot for every other reader.
+    imagePanelIndex:
+      state.imagePanels.length > 0 ? Math.max(state.imagePanelIndex, 0) : state.imagePanelIndex,
     imagePanels: state.imagePanels.map(remapPointer),
     layersStates: own,
     viewStateActive: state.viewStateActive,
@@ -170,10 +173,8 @@ export const viewerStorePartialize = (state: ViewerStore): PersistedViewerState 
 
 /**
  * Custom persist merge that clamps panel pointers to the rehydrated
- * layersStates. The partialize remap keeps newly written state consistent,
- * but sessions persisted before the remap (or by any other writer) can carry
- * dangling indices — without the clamp the channels panel reads an undefined
- * layerState and silently falls back to channel defaults.
+ * layersStates, and heals an active index of -1 while panels exist —
+ * otherwise nothing renders and every panel action early-returns.
  */
 export const viewerStoreMerge = (persisted: unknown, current: ViewerStore): ViewerStore => {
   const p = (persisted ?? {}) as Partial<ViewerStore>;
@@ -181,7 +182,9 @@ export const viewerStoreMerge = (persisted: unknown, current: ViewerStore): View
   const panels = (p.imagePanels ?? []).filter((i) => i >= 0 && i < max);
   const imagePanels = panels.length > 0 ? panels : max > 0 ? [0] : [];
   const imagePanelIndex =
-    max === 0 ? -1 : Math.min(Math.max(p.imagePanelIndex ?? -1, -1), imagePanels.length - 1);
+    imagePanels.length === 0
+      ? -1
+      : Math.min(Math.max(p.imagePanelIndex ?? 0, 0), imagePanels.length - 1);
   // annotationClasses must be a per-set record (C-635); a flat array from an
   // older or foreign checkout would poison classColor and the legacy join.
   const annotationClasses =
