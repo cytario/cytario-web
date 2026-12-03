@@ -214,6 +214,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
     }
   }, [location.pathname]);
 
+  // Cached image bytes are partitioned per user; a previous session's
+  // (expired Keycloak token, crashed tab) must not outlive its user. Logout
+  // clears the current user's partitions — this catches the ones it missed.
+  useEffect(() => {
+    const sub = data?.user?.sub;
+    if (!sub) return;
+    void import("./utils/rangeCache")
+      .then((module) => module.purgeForeignPartitions(sub))
+      .catch((error) => console.warn("[root] purging stale image-cache partitions failed:", error));
+  }, [data?.user?.sub]);
+
   const isNavigating = navigation.state === "loading";
 
   return (

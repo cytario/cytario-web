@@ -6,6 +6,8 @@ import {
   MenuSection,
   MenuSeparator,
 } from "@cytario/design";
+import { useCallback } from "react";
+import { useNavigate } from "react-router";
 
 import { ScopePill } from "~/components/Pills/ScopePill";
 import { useActiveOrg } from "~/hooks/useOrgPath";
@@ -24,6 +26,29 @@ export function UserMenu({ user, accountSettingsUrl, portalUrl }: UserMenuProps)
   // The URL's org (useActiveOrg reads the /:org segment first) — the org this
   // page acts in, so the admin links follow the tenant the user is viewing.
   const organization = useActiveOrg();
+  const navigate = useNavigate();
+
+  // Cached image bytes are tenant data: they must be off disk before the
+  // logout navigation unloads the document (an un-awaited clear races the
+  // /logout redirect and loses). Bounded so a wedged cache never traps the
+  // user in the app; a timed-out clear is retried by the next login's
+  // stale-partition sweep. Dynamic import — `.client` modules are stubbed in
+  // the SSR bundle.
+  const logout = useCallback(async () => {
+    try {
+      const { clearUserPartitions } = await import("~/utils/rangeCache");
+      await Promise.race([
+        clearUserPartitions(user.sub),
+        new Promise((resolve) => setTimeout(resolve, 2_000)),
+      ]);
+    } catch (error) {
+      // A failed clear must never trap the user in the app; the next login's
+      // stale-partition sweep is the backstop.
+      console.warn("[UserMenu] clearing the image cache on logout failed:", error);
+    }
+    navigate("/logout");
+  }, [navigate, user.sub]);
+
   return (
     <Menu
       content={
@@ -82,7 +107,7 @@ export function UserMenu({ user, accountSettingsUrl, portalUrl }: UserMenuProps)
           <MenuItem id="account-settings" icon="Settings" href={accountSettingsUrl} target="_blank">
             Account Settings
           </MenuItem>
-          <MenuItem id="logout" icon="LogOut" href="/logout">
+          <MenuItem id="logout" icon="LogOut" onAction={logout}>
             Logout
           </MenuItem>
         </>

@@ -1,4 +1,5 @@
 import { Description } from "@cytario/design";
+import { useEffect, useState } from "react";
 import { LoaderFunctionArgs, redirect, MetaFunction } from "react-router";
 
 import { pickDefaultOrganization, readActiveOrgHint } from "~/.server/auth/activeOrgHint";
@@ -71,7 +72,19 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
     console.info(`${label} Redirecting to Keycloak authorization endpoint`);
 
-    return redirect(authUrl.toString());
+    // Render instead of redirecting: no user is signed in here (expiry,
+    // logout, another tab's sign-out), which is the one moment the cached
+    // image bytes of every previous session can be cleared client-side —
+    // a server redirect would skip the browser entirely.
+    return new Response(JSON.stringify({ authUrl: authUrl.toString() }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        // The body carries one-time OAuth state and the PKCE challenge —
+        // back/forward cache and intermediaries must not reuse it.
+        "Cache-Control": "no-store",
+      },
+    });
   } catch (error) {
     console.error(`${label} Failed to initiate login:`, error);
     throw new Response("Unable to connect to authentication service. Please try again later.", {
@@ -80,12 +93,55 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   }
 };
 
-export default function LoginRoute() {
+export default function LoginRoute({ loaderData }: { loaderData: { authUrl: string } }) {
+  // Hydration or the cache clear can wedge; a visible way through appears
+  // after a timeout, and works without JS (plain anchor).
+  const [showFallback, setShowFallback] = useState(false);
+
+  useEffect(() => {
+    const fallbackTimer = setTimeout(() => setShowFallback(true), 10_000);
+    return () => {
+      clearTimeout(fallbackTimer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void import("~/utils/rangeCache")
+      .then((module) =>
+        Promise.race([
+          module.clearAllPartitions(),
+          new Promise((resolve) => setTimeout(resolve, 2_000)),
+        ]),
+      )
+      .catch((error) => console.warn("[login] clearing cached image bytes failed:", error))
+      .finally(() => {
+        if (!cancelled) window.location.assign(loaderData.authUrl);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loaderData.authUrl]);
+
   return (
-    <div className="flex items-center justify-center h-screen">
+    <div className="flex flex-col items-center justify-center gap-4 h-screen">
       <Description role="status" className="mb-0">
         Redirecting to login...
       </Description>
+      {/* With JS: hidden until a timeout, so a wedged hydration still leaves a
+          visible way through. Without JS: rendered immediately (no timer). */}
+      <a
+        href={loaderData.authUrl}
+        className={showFallback ? "text-primary underline" : "sr-only"}
+        data-testid="login-fallback-link"
+      >
+        Continue to login
+      </a>
+      <noscript>
+        <a href={loaderData.authUrl} className="text-primary underline">
+          Continue to login
+        </a>
+      </noscript>
     </div>
   );
 }
