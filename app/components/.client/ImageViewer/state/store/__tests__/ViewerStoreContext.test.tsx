@@ -54,6 +54,8 @@ vi.mock("../views/viewSync", () => ({
 }));
 
 const mockSignedFetch = vi.fn();
+const { attachViewSync } = await import("../views/viewSync");
+const { attachAnnotationSync } = await import("../annotations/annotationSync");
 
 const render = (ui: React.ReactElement) => rtlRender(<ToastProvider>{ui}</ToastProvider>);
 
@@ -416,6 +418,62 @@ describe("ViewerStoreContext", () => {
         expect(setMetadata).toHaveBeenCalledWith(mockMetadata);
         expect(setIsViewerLoading).toHaveBeenCalledWith(false);
       });
+    });
+
+    test("wrapLoadFetch reaches handler.load only; sidecar syncs keep the plain fetch", async () => {
+      const uniqueUrl = `https://bucket.s3.amazonaws.com/wrap-${Date.now()}.ome.tif`;
+      const handlerLoad = vi.fn().mockResolvedValue({ data: [], metadata: {} } as never);
+      const mockStoreState = {
+        id: uniqueUrl,
+        metadata: null,
+        imagePanels: [],
+        imagePanelIndex: -1,
+        layersStates: [],
+        channels: {},
+        addChannelsState: vi.fn(),
+        sharedViewsLoaded: false,
+        setLoader: vi.fn(),
+        setMetadata: vi.fn(),
+        setError: vi.fn(),
+        setIsViewerLoading: vi.fn(),
+      };
+      vi.mocked(createViewerStore).mockReturnValue({
+        getState: vi.fn(() => mockStoreState),
+        setState: vi.fn(),
+        subscribe: vi.fn(() => () => {}),
+      } as unknown as ReturnType<typeof createViewerStore>);
+      resolveMock.mockReturnValue({
+        extension: "ome.tif",
+        pluginName: "cytario-web",
+        handler: { load: handlerLoad },
+      });
+
+      const wrappedFetch = vi.fn();
+      const wrapLoadFetch = (fetcher: unknown) => {
+        expect(fetcher).toBe(mockSignedFetch);
+        return wrappedFetch as never;
+      };
+
+      render(
+        <ViewerStoreProvider
+          resourceId={uniqueUrl}
+          signedFetch={mockSignedFetch}
+          userId="user-1"
+          wrapLoadFetch={wrapLoadFetch}
+        >
+          <div>Test</div>
+        </ViewerStoreProvider>,
+      );
+
+      await waitFor(() => {
+        expect(handlerLoad).toHaveBeenCalled();
+      });
+      // The load path reads through the wrapped fetch (the range cache)…
+      expect(handlerLoad.mock.calls[0][1].signedFetch).toBe(wrappedFetch);
+      // …while the sidecar syncs — files that change within a session —
+      // receive the plain fetch, never the cache.
+      expect(attachViewSync).toHaveBeenCalledWith(expect.anything(), mockSignedFetch);
+      expect(attachAnnotationSync).toHaveBeenCalled();
     });
 
     test("dispatches differently for zarr URL (routed by registry, not URL branch)", async () => {

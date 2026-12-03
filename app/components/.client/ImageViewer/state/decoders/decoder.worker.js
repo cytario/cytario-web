@@ -2,6 +2,9 @@ import { decompress } from "lzw-tiff-decoder";
 
 import { decodeJPEG2000, cleanupJp2KDecoder } from "./decodeJPEG2000";
 
+// The pool counts a slot as available only once the script loaded.
+self.postMessage({ ready: true });
+
 /**
  * Decoder types supported by this worker
  */

@@ -10,6 +10,7 @@ import {
   refcountUnmount,
   useViewerRegistryStore,
   type ViewerStoreApi,
+  type LoadFetchWrapper,
 } from "./viewerRegistry";
 import type { LocalFileSource } from "@cytario/plugin-api";
 import type { SignedFetch } from "~/utils/signedFetch";
@@ -22,6 +23,8 @@ interface ViewerStoreProviderProps {
   resourceId: string;
   signedFetch: SignedFetch | null;
   userId: string;
+  /** Wraps the signed fetch handed to a handler's load (the range cache). */
+  wrapLoadFetch?: LoadFetchWrapper;
   /** Present for a local open: registers the viewer against the File source. */
   localSource?: LocalFileSource;
   children: ReactNode;
@@ -31,6 +34,7 @@ export const ViewerStoreProvider = ({
   resourceId,
   signedFetch,
   userId,
+  wrapLoadFetch,
   localSource,
   children,
 }: ViewerStoreProviderProps) => {
@@ -48,8 +52,17 @@ export const ViewerStoreProvider = ({
       );
     }
     if (!signedFetch) return undefined;
-    return registerViewer(resourceId, signedFetch, userId, toast);
-  }, [resourceId, signedFetch, userId, registerViewer, registerLocalViewer, toast, localSource]);
+    return registerViewer(resourceId, signedFetch, userId, toast, wrapLoadFetch);
+  }, [
+    resourceId,
+    signedFetch,
+    userId,
+    registerViewer,
+    registerLocalViewer,
+    toast,
+    localSource,
+    wrapLoadFetch,
+  ]);
 
   if (!store) {
     return <>{children}</>;

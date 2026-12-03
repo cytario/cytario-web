@@ -10,6 +10,7 @@ import { useInView } from "./useInView";
 import { ClientOnly } from "~/components/ClientOnly";
 import { GridItem } from "~/components/DirectoryView/GridItem";
 import { BucketPolicyStatusPill } from "~/components/Pills/BucketPolicyStatusPill";
+import { useCachedSignedFetchFactory } from "~/hooks/useCachedSignedFetchFactory";
 import { useCurrentUser } from "~/hooks/useCurrentUser";
 import { liveCredentials, select, selectHttpsUrl } from "~/utils/connectionsStore/selectors";
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
@@ -32,7 +33,6 @@ function useSignedFetch(connectionId: string) {
   const connection = useConnectionsStore(select.connection(connectionId));
   const connectionConfig = connection?.connectionConfig;
   const region = connection?.provider?.region;
-
   const signedFetch = useMemo(() => {
     if (!connectionConfig) return null;
     return createSignedFetch(liveCredentials(connectionId), region, connectionId);
@@ -49,6 +49,7 @@ function ImagePreviewSlot({
   signedFetch: ReturnType<typeof createSignedFetch>;
 }) {
   const userId = useCurrentUser()?.sub ?? "";
+  const wrapLoadFetch = useCachedSignedFetchFactory();
   // Off-screen cards hold no store/loader — the last unmount releases the loader.
   const { ref, isInView } = useInView<HTMLDivElement>();
   return (
@@ -56,7 +57,12 @@ function ImagePreviewSlot({
       {isInView ? (
         <ClientOnly>
           <Suspense fallback={<div className="animate-pulse w-full h-full bg-muted" />}>
-            <ViewerStoreProvider resourceId={resourceId} signedFetch={signedFetch} userId={userId}>
+            <ViewerStoreProvider
+              resourceId={resourceId}
+              signedFetch={signedFetch}
+              userId={userId}
+              wrapLoadFetch={wrapLoadFetch}
+            >
               <ImagePreview />
             </ViewerStoreProvider>
           </Suspense>

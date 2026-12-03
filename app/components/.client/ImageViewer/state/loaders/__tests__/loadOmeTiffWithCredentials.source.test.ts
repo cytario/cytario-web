@@ -10,6 +10,12 @@ const geotiff = {
 let sourceSeenByViv: unknown;
 
 vi.mock("geotiff", () => ({
+  // BaseDecoder: the decoder module the loader now warms up extends it.
+  BaseDecoder: class {
+    async decode(fileDirectory: unknown, buffer: ArrayBuffer) {
+      return buffer;
+    }
+  },
   fromCustomClient: vi.fn(async () => geotiff),
 }));
 
@@ -40,8 +46,10 @@ describe("loadOmeTiffWithCredentials tile reads", () => {
     );
 
     const [, init] = signedFetch.mock.calls.at(-1) as unknown as [string, RequestInit];
-    expect(init.signal).toBe(controller.signal);
-    expect((init.headers as Record<string, string>).Range).toBe("bytes=20-29");
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    // Tile reads ask for the fixed 64 KiB block holding the strip — merged,
+    // deterministic range-cache keys — with a signal the read can cancel.
+    expect((init.headers as Record<string, string>).Range).toBe("bytes=0-65535");
     expect(blockedSource.fetch).not.toHaveBeenCalled();
   });
 });

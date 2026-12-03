@@ -50,6 +50,21 @@ jobs:
           # checks out whatever `--ref` was set to.
           DOCS_REF="$HEAD_REF"
           # Smoke profile (C-578): the trimmed PR gate — full browsing runs nightly.
+          #
+          # The polling state below is captured BEFORE the dispatch: a run
+          # created in the second between the dispatch and a later `date`
+          # would otherwise be missed. PREV_RUN_ID is the newest dispatched
+          # run right now; the poll waits for a different one. DISPATCHED_AT
+          # is padded back a few seconds for clock skew between the API's
+          # timestamps and this runner's clock.
+          PREV_RUN_ID=$(gh run list \
+            --repo cytario/cytario-docs \
+            --workflow e2e.yml \
+            --branch "$DOCS_REF" \
+            --event workflow_dispatch \
+            --limit 1 \
+            --json databaseId --jq '.[0].databaseId // empty')
+          DISPATCHED_AT=$(date -u -d "-5 seconds" +%Y-%m-%dT%H:%M:%SZ)
           if ! gh workflow run e2e.yml \
               --repo cytario/cytario-docs \
               --ref "$DOCS_REF" \
@@ -57,6 +72,13 @@ jobs:
               -f browsing_profile=smoke 2>/dev/null; then
             echo "::notice::No paired cytario-docs/$HEAD_REF branch; dispatching against main"
             DOCS_REF="main"
+            PREV_RUN_ID=$(gh run list \
+              --repo cytario/cytario-docs \
+              --workflow e2e.yml \
+              --branch "$DOCS_REF" \
+              --event workflow_dispatch \
+              --limit 1 \
+              --json databaseId --jq '.[0].databaseId // empty')
             gh workflow run e2e.yml \
               --repo cytario/cytario-docs \
               --ref "$DOCS_REF" \
@@ -66,17 +88,47 @@ jobs:
             echo "::notice::Using paired cytario-docs branch: $HEAD_REF"
           fi
 
-          sleep 5
           # The docs PR's own pull_request e2e run can be created in the same
-          # second as this dispatch (both PRs pushed together, paired branches)
-          # — select the dispatched smoke run, not whichever run is newest.
-          RUN_ID=$(gh run list \
-            --repo cytario/cytario-docs \
-            --workflow e2e.yml \
-            --branch "$DOCS_REF" \
-            --event workflow_dispatch \
-            --limit 1 \
-            --json databaseId --jq '.[0].databaseId')
+          # second as this dispatch (both PRs pushed together, paired
+          # branches) — wait for a dispatched run that did not exist before
+          # the dispatch, not whichever run is newest.
+          RUN_ID=""
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            sleep 5
+            # `grep -vx` handles the empty PREV_RUN_ID (a paired branch's
+            # first push has no earlier dispatched run): the jq filter is
+            # then a valid expression, and every listed run qualifies.
+            # The --created filter rides GitHub's search index, which can
+            # lag a brand-new run by minutes; once it yields nothing but a
+            # DIFFERENT newest run exists, that run is the dispatch.
+            RUN_ID=$(gh run list \
+              --repo cytario/cytario-docs \
+              --workflow e2e.yml \
+              --branch "$DOCS_REF" \
+              --event workflow_dispatch \
+              --created ">=$DISPATCHED_AT" \
+              --limit 5 \
+              --json databaseId --jq '.[].databaseId' \
+              | grep -vx "$PREV_RUN_ID" \
+              | head -n 1)
+            if [ -z "$RUN_ID" ]; then
+              NEWEST=$(gh run list \
+                --repo cytario/cytario-docs \
+                --workflow e2e.yml \
+                --branch "$DOCS_REF" \
+                --event workflow_dispatch \
+                --limit 1 \
+                --json databaseId --jq '.[0].databaseId // empty')
+              if [ -n "$NEWEST" ] && [ "$NEWEST" != "$PREV_RUN_ID" ]; then
+                RUN_ID="$NEWEST"
+              fi
+            fi
+            if [ -n "$RUN_ID" ]; then break; fi
+          done
+          if [ -z "$RUN_ID" ]; then
+            echo "::error::No dispatched e2e run appeared on cytario/cytario-docs ($DOCS_REF) within 60s"
+            exit 1
+          fi
           echo "::notice::E2E run: https://github.com/cytario/cytario-docs/actions/runs/$RUN_ID"
 
           gh run watch "$RUN_ID" --repo cytario/cytario-docs --compact -i 10 --exit-status

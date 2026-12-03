@@ -1,11 +1,16 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-import { MemoryRouter } from "react-router";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, test, vi } from "vitest";
 
 import { UserMenu } from "~/components/UserMenu";
 import type { ClientUser } from "~/root";
 import { ORG_ROOT_SCOPE } from "~/utils/authorization";
+
+vi.mock("~/utils/rangeCache", () => ({
+  clearUserPartitions: vi.fn(async () => undefined),
+}));
 
 // UserMenu resolves the URL's org (useActiveOrg), falling back to the
 // membership map via useCurrentUser; the root-loader read needs a data
@@ -30,16 +35,27 @@ vi.mock("@cytario/design", async () => {
       href,
       target,
       children,
+      onAction,
     }: {
       id: string;
       href?: string;
       target?: string;
       children: React.ReactNode;
+      onAction?: () => void;
     }) => {
       if (href) {
         return createElement("a", { id, href, target, "data-testid": `menu-item-${id}` }, children);
       }
-      return createElement("div", { id, "data-testid": `menu-item-${id}` }, children);
+      return createElement(
+        "div",
+        {
+          id,
+          "data-testid": `menu-item-${id}`,
+          onClick: onAction,
+          role: "button",
+        },
+        children,
+      );
     },
   };
 });
@@ -116,5 +132,44 @@ describe("UserMenu — Admin Portal entry", () => {
 
     expect(screen.queryByTestId("menu-item-admin-portal")).not.toBeInTheDocument();
     expect(screen.queryByText("Admin Portal")).not.toBeInTheDocument();
+  });
+});
+
+function renderLogoutRouter() {
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/org1/",
+        element: <UserMenu user={makeUser()} accountSettingsUrl={accountSettingsUrl} />,
+      },
+      { path: "/logout", element: <div>logged out</div> },
+    ],
+    { initialEntries: ["/org1/"] },
+  );
+  render(<RouterProvider router={router} />);
+  return router;
+}
+
+describe("UserMenu — logout cache clear", () => {
+  test("clears the user's image-cache partitions, then navigates to /logout", async () => {
+    const { clearUserPartitions } = await import("~/utils/rangeCache");
+    vi.mocked(clearUserPartitions).mockClear();
+
+    const router = renderLogoutRouter();
+    await userEvent.click(screen.getByTestId("menu-item-logout"));
+
+    expect(clearUserPartitions).toHaveBeenCalledWith("sub-1");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/logout"));
+    expect(screen.getByText("logged out")).toBeInTheDocument();
+  });
+
+  test("still navigates to /logout when the cache clear fails", async () => {
+    const { clearUserPartitions } = await import("~/utils/rangeCache");
+    vi.mocked(clearUserPartitions).mockRejectedValueOnce(new Error("quota"));
+
+    const router = renderLogoutRouter();
+    await userEvent.click(screen.getByTestId("menu-item-logout"));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/logout"));
   });
 });

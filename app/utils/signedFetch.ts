@@ -57,12 +57,23 @@ function isRetriableGet(init: RequestInit): boolean {
   return (method === "GET" || method === "HEAD") && init.cache !== "no-store";
 }
 
+/**
+ * Chrome refuses request storms with ERR_INSUFFICIENT_RESOURCES, which
+ * surfaces as the same fetch TypeError a genuine CORS failure does. A real
+ * CORS failure shows on the very first request; when many requests from this
+ * tab are in flight, the TypeError is almost always the refusal, and
+ * reporting it as a CORS misconfiguration is misleading. This module counts
+ * its own in-flight fetches to tell the two apart.
+ */
+let inFlightSignedFetches = 0;
+
 async function fetchWithCorsDetection(
   url: string,
   init: RequestInit,
   host: string,
   origin: string,
 ): Promise<Response> {
+  inFlightSignedFetches += 1;
   try {
     return await fetch(url, init);
   } catch (error) {
@@ -77,16 +88,18 @@ async function fetchWithCorsDetection(
       try {
         return await fetch(url, { ...init, cache: "no-store" });
       } catch (retryError) {
-        if (isLikelyCorsFailure(retryError)) {
+        if (isLikelyCorsFailure(retryError) && inFlightSignedFetches < 2) {
           throw new CorsLikelyError(host, origin, retryError);
         }
         throw retryError;
       }
     }
-    if (isLikelyCorsFailure(error)) {
+    if (isLikelyCorsFailure(error) && inFlightSignedFetches < 2) {
       throw new CorsLikelyError(host, origin, error);
     }
     throw error;
+  } finally {
+    inFlightSignedFetches -= 1;
   }
 }
 
