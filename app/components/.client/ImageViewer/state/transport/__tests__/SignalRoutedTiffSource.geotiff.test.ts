@@ -48,8 +48,10 @@ describe("SignalRoutedTiffSource with geotiff", () => {
     const rasters = await image.readRasters({ signal: controller.signal });
 
     expect(log.slice(0, metadataRequestCount).every(({ signal }) => !signal)).toBe(true);
+    // Pixel reads carry their own signal and ask for the fixed 64 KiB
+    // block holding the strip, not the strip's exact range.
     expect(log.slice(metadataRequestCount)).toEqual([
-      { range: "bytes=1000-5095", signal: controller.signal },
+      { range: "bytes=0-65535", signal: expect.any(AbortSignal) },
     ]);
     expect(Array.from(rasters[0] as Uint8Array)).toEqual(pixels);
   });
