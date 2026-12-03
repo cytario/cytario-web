@@ -13,12 +13,14 @@ import { buildCurrentNode } from "./objects.node";
 import { useRecordRecentView } from "../recent/useRecordRecentView";
 import type { SignedFetch, ViewerContribution, ViewerProps } from "@cytario/plugin-api";
 import { requestDurationMiddleware } from "~/.server/requestDurationMiddleware";
+import type { LoadFetchWrapper } from "~/components/.client/ImageViewer/state/store/core/viewerRegistry";
 import { ClientOnly } from "~/components/ClientOnly";
 import { type TreeNode } from "~/components/DirectoryView/buildDirectoryTree";
 import { DirectoryView } from "~/components/DirectoryView/DirectoryView";
 import { ViewModeToggle } from "~/components/DirectoryView/ViewModeToggle";
 import { LoaderView } from "~/components/Loader/LoaderView";
 import { viewerRegistry } from "~/components/viewerRegistry";
+import { useCachedSignedFetchFactory } from "~/hooks/useCachedSignedFetchFactory";
 import { liveCredentials, resolveResourceId } from "~/utils/connectionsStore/selectors";
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
 import { getFileCategory } from "~/utils/fileType";
@@ -58,9 +60,10 @@ const HtmlViewer = lazy(() =>
 interface PluginViewerRouterProps {
   resourceId: string;
   signedFetch: SignedFetch;
+  wrapLoadFetch?: LoadFetchWrapper;
 }
 
-function PluginViewer({ resourceId, signedFetch }: PluginViewerRouterProps) {
+function PluginViewer({ resourceId, signedFetch, wrapLoadFetch }: PluginViewerRouterProps) {
   // Deep-link edge: the connections store may lag the route render; the
   // presence selector re-runs resolution once it populates.
   const connectionId = resourceId.slice(0, resourceId.indexOf("/"));
@@ -141,7 +144,9 @@ function PluginViewer({ resourceId, signedFetch }: PluginViewerRouterProps) {
     );
   }
 
-  return <ImageViewer resourceId={resourceId} signedFetch={signedFetch} />;
+  return (
+    <ImageViewer resourceId={resourceId} signedFetch={signedFetch} wrapLoadFetch={wrapLoadFetch} />
+  );
 }
 
 function PluginViewerRouter(props: PluginViewerRouterProps) {
@@ -149,7 +154,13 @@ function PluginViewerRouter(props: PluginViewerRouterProps) {
   // built-in image viewer. Plugin components arrive as static imports (the
   // plugin package is in the bundle), so they render directly — no lazy().
   if (viewerRegistry.isEmpty()) {
-    return <ImageViewer resourceId={props.resourceId} signedFetch={props.signedFetch} />;
+    return (
+      <ImageViewer
+        resourceId={props.resourceId}
+        signedFetch={props.signedFetch}
+        wrapLoadFetch={props.wrapLoadFetch}
+      />
+    );
   }
   return <PluginViewer {...props} />;
 }
@@ -202,6 +213,7 @@ export default function ObjectsRoute() {
   const signingRegion = useConnectionsStore(
     (state) => state.connections[connectionId]?.provider?.region,
   );
+  const wrapLoadFetch = useCachedSignedFetchFactory();
 
   useEffect(() => {
     if (notification) {
@@ -308,6 +320,7 @@ export default function ObjectsRoute() {
               key={resourceId}
               resourceId={resourceId}
               signedFetch={signedFetch}
+              wrapLoadFetch={wrapLoadFetch}
             />
           </Suspense>
         </ClientOnly>

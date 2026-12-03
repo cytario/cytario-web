@@ -15,6 +15,13 @@ registerBuiltinFormats();
 
 type ViewerStoreApi = ReturnType<typeof createViewerStore>;
 
+/**
+ * Wraps the signed fetch handed to a handler's `load` — the app-owned range
+ * cache lives here. Sidecar syncs (annotations, view settings) read files
+ * that change within a session and keep the plain fetch.
+ */
+export type LoadFetchWrapper = (signedFetch: SignedFetch) => SignedFetch;
+
 interface ViewerRegistryStore {
   viewers: Record<string, ViewerStoreApi>;
   registerViewer: (
@@ -22,6 +29,7 @@ interface ViewerRegistryStore {
     signedFetch: SignedFetch,
     userId: string,
     showToast?: (toast: Omit<ToastData, "id">) => void,
+    wrapLoadFetch?: LoadFetchWrapper,
   ) => ViewerStoreApi;
   registerLocalViewer: (
     fileName: string,
@@ -52,6 +60,7 @@ function startViewerLoad(
   viewerStore: ViewerStoreApi,
   resourceId: string,
   signedFetch: SignedFetch,
+  wrapLoadFetch?: LoadFetchWrapper,
 ) {
   const abortController = new AbortController();
   loadAborters.set(resourceId, abortController);
@@ -74,7 +83,7 @@ function startViewerLoad(
     const { httpsUrl } = resolveResourceId(resourceId);
     const { handler } = formatRegistry.resolve(httpsUrl);
     return handler.load(httpsUrl, {
-      signedFetch,
+      signedFetch: wrapLoadFetch ? wrapLoadFetch(signedFetch) : signedFetch,
       signal: abortController.signal,
     });
   };
@@ -98,12 +107,16 @@ function startViewerLoad(
     });
 }
 
-export function ensureViewerLoaded(resourceId: string, signedFetch: SignedFetch) {
+export function ensureViewerLoaded(
+  resourceId: string,
+  signedFetch: SignedFetch,
+  wrapLoadFetch?: LoadFetchWrapper,
+) {
   const viewerStore = useViewerRegistryStore.getState().viewers[resourceId];
   if (!viewerStore) return;
   const state = viewerStore.getState();
   if (!state.loader?.length && !state.error && !loadAborters.has(resourceId)) {
-    startViewerLoad(viewerStore, resourceId, signedFetch);
+    startViewerLoad(viewerStore, resourceId, signedFetch, wrapLoadFetch);
   }
 }
 
@@ -139,7 +152,7 @@ export const useViewerRegistryStore = create<ViewerRegistryStore>()(
   devtools(
     (set, get) => ({
       viewers: {},
-      registerViewer: (resourceId, signedFetch, userId, showToast) => {
+      registerViewer: (resourceId, signedFetch, userId, showToast, wrapLoadFetch) => {
         const existingStore = get().viewers[resourceId];
         if (existingStore) {
           if (userId && existingStore.getState().currentUserId !== userId) {
@@ -150,7 +163,7 @@ export const useViewerRegistryStore = create<ViewerRegistryStore>()(
               }
             });
           }
-          ensureViewerLoaded(resourceId, signedFetch);
+          ensureViewerLoaded(resourceId, signedFetch, wrapLoadFetch);
           return existingStore;
         }
 
@@ -166,7 +179,7 @@ export const useViewerRegistryStore = create<ViewerRegistryStore>()(
           attachViewSync(viewerStore, signedFetch);
         }
 
-        startViewerLoad(viewerStore, resourceId, signedFetch);
+        startViewerLoad(viewerStore, resourceId, signedFetch, wrapLoadFetch);
 
         set(
           (registryState) => ({

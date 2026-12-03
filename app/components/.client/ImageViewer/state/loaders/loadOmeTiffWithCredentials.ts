@@ -1,6 +1,7 @@
 import { loadOmeTiff } from "@hms-dbmi/viv";
 import { fromCustomClient } from "geotiff";
 
+import { ensureDecoderPool } from "../decoders/genericDecoder";
 import type { Image, Loader } from "../store/core/ome.tif.types";
 import { BlobTiffClient } from "../transport/BlobTiffClient";
 import { SignalRoutedTiffSource } from "../transport/SignalRoutedTiffSource";
@@ -222,6 +223,11 @@ export async function loadOmeTiffWithCredentials(
   opts: LoadOptions,
 ): Promise<{ data: Loader; metadata: Image }> {
   const { signal, headers } = opts;
+
+  // Start the decode pool before the first tile request: a cold open's
+  // request storm can abort worker script loads, which would otherwise hang
+  // every decode on a worker that never starts.
+  if (!opts.source) ensureDecoderPool();
 
   let offsets: number[] | undefined = opts.offsets;
 
