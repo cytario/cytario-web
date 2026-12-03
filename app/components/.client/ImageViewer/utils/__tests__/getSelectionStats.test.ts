@@ -26,6 +26,20 @@ describe("getSelectionStats()", () => {
     });
   });
 
+  test("forwards the signal to the raster read", async () => {
+    const controller = new AbortController();
+
+    await getSelectionStats({
+      loader: [mockLoader],
+      selection: { c: 0, x: 0, y: 0, z: 0, t: 0 },
+      signal: controller.signal,
+    });
+
+    expect(mockLoader.getRaster).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: controller.signal }),
+    );
+  });
+
   test("rejects a released (empty) loader instead of dereferencing undefined", async () => {
     await expect(
       getSelectionStats({

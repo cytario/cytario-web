@@ -10,9 +10,12 @@ import { ByteDomain, Selection } from "../state/store/types";
 export async function getSelectionStats({
   loader,
   selection,
+  signal,
 }: {
   loader: Loader;
   selection: Selection;
+  /** Routed through the per-block read path, whose failures name the HTTP status. */
+  signal?: AbortSignal;
 }): Promise<{
   domain: ByteDomain;
   contrastLimits: ByteDomain;
@@ -25,6 +28,7 @@ export async function getSelectionStats({
 
   const raster = await data.getRaster({
     selection,
+    signal,
   });
 
   if (!raster) {
