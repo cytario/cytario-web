@@ -27,10 +27,15 @@ export interface CatalogCache<T> {
  * successful result only within the burst window, and memoizes failures for
  * `providers.catalogFailureBackoffMs` so an outage fails fast instead of
  * round-tripping the portal per request. Expired results are never reused.
+ *
+ * `retryFailure` exempts a failure from memoization: a refusal tied to the
+ * caller's own token — a session minted before the organization existed —
+ * heals on the next request once the session carries the org.
  */
 export function createCatalogCache<T>(
   fetchCatalog: (organization: string, accessToken?: string) => Promise<T>,
   buildCacheKey: (organization: string) => string,
+  retryFailure?: (error: unknown) => boolean,
 ): CatalogCache<T> {
   const cache = new Map<string, CatalogCacheEntry<T>>();
 
@@ -61,10 +66,12 @@ export function createCatalogCache<T>(
         return value;
       },
       (error: unknown) => {
-        entry.failure = {
-          error,
-          expiresAt: Date.now() + cytarioConfig.providers.catalogFailureBackoffMs,
-        };
+        if (retryFailure?.(error) !== true) {
+          entry.failure = {
+            error,
+            expiresAt: Date.now() + cytarioConfig.providers.catalogFailureBackoffMs,
+          };
+        }
         entry.inflight = undefined;
         throw error;
       },

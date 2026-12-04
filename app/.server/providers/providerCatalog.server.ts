@@ -21,6 +21,14 @@ const PROVIDERS_LOOKUP_PATH = "/org/providers";
 const PROVIDERS_LOOKUP_HEADER = "X-Providers-Lookup-Secret";
 const PROVIDERS_LOOKUP_TIMEOUT_MS = 10_000;
 
+/** The portal refused the lookup's token — retryable, never memoized. */
+export class PortalLookupUnauthorizedError extends Error {
+  constructor() {
+    super("The connection to the admin portal is unavailable right now. Try again shortly.");
+    this.name = "PortalLookupUnauthorizedError";
+  }
+}
+
 export const BUILTIN_PUBLIC_PROVIDER_ID = "public-datasets";
 const BUILTIN_PUBLIC_PROVIDER_NAME = "Public";
 
@@ -44,6 +52,7 @@ function withBuiltinPublicProvider(catalog: ProviderCatalog): ProviderCatalog {
         region: cytarioConfig.providers.builtinPublicProvider.region,
         status: "connected",
         isPublic: true,
+        entitled: true,
       },
     ],
   };
@@ -63,6 +72,7 @@ export const providerCatalogCache = createCatalogCache<ProviderCatalog>(
     ),
   (organization) =>
     cytarioConfig.providers.source === "portal" ? `portal:${organization}` : "oss",
+  (error) => error instanceof PortalLookupUnauthorizedError,
 );
 
 export async function getProviderCatalog(
@@ -108,6 +118,11 @@ async function fetchPortalCatalog(
 
   if (!response.ok) {
     console.error(`${label} Provider lookup returned ${response.status}`);
+    // The portal refusing this token — often a session minted before the org
+    // existed; thrown as its own class so the cache never pins it.
+    if (response.status === 401) {
+      throw new PortalLookupUnauthorizedError();
+    }
     throw new Error(
       "The connection to the admin portal is unavailable right now. Try again shortly.",
     );
@@ -192,6 +207,9 @@ export interface ResolvedConnectionProviderWithGrants {
   allowsSharing: boolean;
   grants: ResolvedConnectionGrant[];
   isPublic: boolean;
+  /** False when the org's plan does not cover private providers: the connection
+   * stays listed but must never produce a credential. */
+  entitled: boolean;
 }
 
 // The portal provisions exactly one role per (connection, bucket, level), so
@@ -237,6 +255,7 @@ export function resolveConnectionProviderWithGrants(
       allowsSharing: false,
       grants,
       isPublic: true,
+      entitled: providerConnection.entitled,
     };
   }
 
@@ -265,5 +284,6 @@ export function resolveConnectionProviderWithGrants(
     allowsSharing,
     grants,
     isPublic: false,
+    entitled: providerConnection.entitled,
   };
 }
