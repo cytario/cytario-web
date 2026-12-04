@@ -18,11 +18,9 @@ export type GateOutcome =
       resolveUrl?: string;
       resolveLabel?: string;
     }
-  // The request continues, but the named connections render visible-locked:
-  // listed and deletable, never browsable. A request that names one of these
-  // connections does not proceed: the host redirects a document navigation to
-  // the org listing with `message` (a data/API request gets a 402 JSON body
-  // `{ error, resolveUrl?, resolveLabel? }`).
+  // The named connections stay listed and deletable but never browsable; a
+  // request naming one is redirected (a data/API request gets a 402 JSON
+  // body `{ error, resolveUrl?, resolveLabel? }`).
   | {
       kind: "lock";
       connectionIds: string[];

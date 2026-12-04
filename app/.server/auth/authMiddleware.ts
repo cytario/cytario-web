@@ -396,10 +396,8 @@ const proceedAuthenticated = async (
   // record for THEIR org and never see another org's credentials.
   await persistCredentials(withCredentials.credentials);
 
-  // The probe answers per connection; the gate that ran on this request may
-  // have named ids without per-connection copy. The probe wins where it knows
-  // the row; a gate-named id it did not reach is kept so the listing still
-  // renders it locked.
+  // The probe wins per connection where it has copy; a gate-named id it did
+  // not reach is kept so the listing still renders it locked.
   const lockedById = new Map<string, LockedConnection>();
   for (const locked of gateLockedConnections) lockedById.set(locked.id, locked);
   for (const locked of probedLockedConnections) lockedById.set(locked.id, locked);

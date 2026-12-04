@@ -57,12 +57,9 @@ export const loader = async ({ params, context }: LoaderFunctionArgs) => {
 
   if (!connectionId) throw new Error("Connection id is required");
 
-  // The gate already refused this request upstream; the guard keeps a
-  // credential out of the payload even if that ordering ever changes. A lock
-  // discovered mid-session (the listing probe, a revalidation) lands here —
-  // a 402 would render the error boundary, so send the reader back to the
-  // listing with the notice instead, as the gate's own redirect does. A .data
-  // read follows the same redirect: React Router honors it client-side too.
+  // A 402 here would render the error boundary, so send the reader back to
+  // the listing with the notice instead; a .data read follows the same
+  // redirect (React Router honors it client-side too).
   const locked = lockedConnections.find((candidate) => candidate.id === connectionId);
   if (locked) {
     throw await lockedConnectionRedirect(context.get(sessionContext), requestOrganization, locked);

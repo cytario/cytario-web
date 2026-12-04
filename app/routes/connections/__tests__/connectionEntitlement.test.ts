@@ -137,7 +137,7 @@ describe("org-root intent routing", () => {
   });
 });
 
-describe("domain-level provider entitlement (B10)", () => {
+describe("domain-level provider entitlement", () => {
   test("a create on a non-entitled private provider answers 402 with the upgrade CTA", async () => {
     const result = await outcomeOf(action(buildArgs("POST", freeProviderForm)));
 
