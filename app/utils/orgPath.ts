@@ -13,6 +13,7 @@
  * keeps the org layout's catch-all from capturing them.
  */
 export const RESERVED_PATH_ROOTS = [
+  "/.well-known",
   "/login",
   "/logout",
   "/auth",
