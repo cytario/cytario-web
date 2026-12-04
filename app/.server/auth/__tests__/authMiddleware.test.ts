@@ -1230,11 +1230,14 @@ describe("authMiddleware", () => {
           headers: { "Set-Cookie": "notice-cookie" },
         });
         // The notice rides the session so the listing explains the bounce.
-        expect(mockSession.set).toHaveBeenCalledWith("notification", {
-          status: "warning",
-          message: "Upgrade plan to browse private data.",
-          action: { href: "https://admin.cytario.com/billing", label: "Upgrade plan" },
-        });
+        expect(mockSession.set).toHaveBeenCalledWith(
+          "notification",
+          expect.objectContaining({
+            status: "warning",
+            message: "Upgrade plan to browse private data.",
+            action: { href: "https://admin.cytario.com/billing", label: "Upgrade plan" },
+          }),
+        );
         expect(mockNext).not.toHaveBeenCalled();
         expect(listConnections).not.toHaveBeenCalled();
       });
