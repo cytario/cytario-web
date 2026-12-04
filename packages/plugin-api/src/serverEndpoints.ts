@@ -59,7 +59,7 @@ export interface ServerEndpointContribution {
    * here (`runAnalysis`); an invite's counts come from the request body, so
    * those stay with the host action that reads it.
    */
-  userMgmtAction?: UserManagementAction;
+  userMgmtAction?: Extract<UserManagementAction, { kind: "runAnalysis" }>;
   loader?: RouteLoader;
   action?: RouteAction;
 }

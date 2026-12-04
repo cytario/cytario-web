@@ -1,11 +1,10 @@
 import type { ServerEndpointContribution } from "../serverEndpoints";
-import type { UserManagementAction } from "../userManagementGate";
 
 const loader = async () => Response.json({});
 const action = async () => Response.json({});
 
 describe("server-endpoint contribution surface", () => {
-  test("a contribution predating userMgmtAction still satisfies the type", () => {
+  test("a contribution without userMgmtAction still satisfies the type", () => {
     const legacy: ServerEndpointContribution = {
       path: "/catalog",
       auth: "session",
@@ -16,23 +15,25 @@ describe("server-endpoint contribution surface", () => {
   });
 
   test("userMgmtAction declares the action the endpoint performs", () => {
-    const runAnalysis: UserManagementAction = { kind: "runAnalysis" };
     const run: ServerEndpointContribution = {
       path: "/run",
       auth: "session",
       action,
-      userMgmtAction: runAnalysis,
+      userMgmtAction: { kind: "runAnalysis" },
     };
     expect(run.userMgmtAction).toEqual({ kind: "runAnalysis" });
+  });
 
-    // The marker takes the same action union the host consults a gate with, so
-    // a gate reads it exactly as it reads an invite.
-    const invite: ServerEndpointContribution = {
+  test("an action whose counts live in the request body is not declarable", () => {
+    const invite = {
       path: "/invite",
-      auth: "session",
+      auth: "session" as const,
       action,
+      // An invite's counts come from the body, so the host reads them there;
+      // the contribution marker only accepts an up-front statable action.
+      // @ts-expect-error invite is not an up-front statable action
       userMgmtAction: { kind: "invite", inviteCount: 2 },
-    };
+    } satisfies ServerEndpointContribution;
     expect(invite.userMgmtAction?.kind).toBe("invite");
   });
 

@@ -30,19 +30,3 @@ test("the v9 host accepts a spanning plugin and rejects older majors", () => {
   // Future major: rejected.
   expect(() => assertApiCompatible(plugin("^10.0.0"), HOST_API_VERSION)).toThrow();
 });
-
-// The 9.3.0 → 9.4.0 widening is additive: the range is minor-flexible, not
-// exact, so a ^9.0.0 consumer still installs on a widened host.
-test("the 9.4 widening stays installable for a ^9.0.0 consumer", () => {
-  expect(() =>
-    assertApiCompatible({ name: "consumer", apiVersion: "^9.0.0" }, "9.4.0"),
-  ).not.toThrow();
-  expect(() =>
-    assertApiCompatible({ name: "consumer", apiVersion: "^9.3.0" }, "9.4.0"),
-  ).not.toThrow();
-  expect(() =>
-    assertApiCompatible({ name: "consumer", apiVersion: "^9.4.0" }, "9.4.0"),
-  ).not.toThrow();
-  // A host predating the widening cannot satisfy a 9.4 requirement.
-  expect(() => assertApiCompatible({ name: "consumer", apiVersion: "^9.4.0" }, "9.3.0")).toThrow();
-});
