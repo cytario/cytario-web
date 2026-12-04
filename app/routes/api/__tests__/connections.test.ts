@@ -34,9 +34,30 @@ vi.mock("~/.server/connections/createConnection.server", async () => {
   };
 });
 const getProviderCatalogMock = vi.hoisted(() => vi.fn());
-vi.mock("~/.server/providers/providerCatalog.server", () => ({
-  getProviderCatalogForService: getProviderCatalogMock,
-}));
+vi.mock("~/.server/providers/providerCatalog.server", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("~/.server/providers/providerCatalog.server")>();
+  return { ...actual, getProviderCatalogForService: getProviderCatalogMock };
+});
+// The 401-for-bearer portal contract tests below run the REAL catalog path,
+// which needs a portal build with both secrets armed.
+vi.mock("~/config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/config")>();
+  return {
+    cytarioConfig: {
+      ...actual.cytarioConfig,
+      providers: {
+        ...actual.cytarioConfig.providers,
+        source: "portal",
+        portalInternalUrl: "http://portal.internal:4000",
+        lookupSecret: "lookup-secret",
+        connectionsApiSecret: "test-connections-secret",
+        catalogFailureBackoffMs: 5_000,
+      },
+    },
+  };
+});
+
 vi.mock("~/routes/connections/connectionGrant.server", () => ({
   applyGrantsAndRecordStatus: vi.fn(),
   validateBucketRef: vi.fn(),
@@ -102,6 +123,27 @@ beforeEach(() => {
     providerRoles: [],
   });
 });
+
+/** Delegate the service lookup to the real implementation (fetch-level tests). */
+async function realServiceLookup(organization: string) {
+  const actual = await vi.importActual<typeof import("~/.server/providers/providerCatalog.server")>(
+    "~/.server/providers/providerCatalog.server",
+  );
+  return actual.getProviderCatalogForService(organization);
+}
+
+function stubPortalContract(catalog: unknown): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_url: URL | string, init?: { headers: Record<string, string> }) =>
+      Promise.resolve(
+        init?.headers["X-Connections-API-Secret"] === SECRET
+          ? { ok: true, json: () => Promise.resolve(catalog) }
+          : { ok: false, status: 401 },
+      ),
+    ),
+  );
+}
 
 describe("auth", () => {
   test("401 when the secret header is missing", async () => {
@@ -282,6 +324,41 @@ describe("create", () => {
 
     expect(response.status).toBe(201);
     expect(createConnectionWithCatalogValidation).toHaveBeenCalledOnce();
+  });
+
+  test("a 401-for-bearer portal still refuses a non-entitled create via the service lookup", async () => {
+    getProviderCatalogMock.mockImplementationOnce(realServiceLookup);
+    stubPortalContract({
+      providerConnections: [mock.providerConnection({ id: "pc-locked", entitled: false })],
+      providerRoles: [],
+    });
+
+    const response = await action(
+      buildArgs(postRequest({ ...validPayload, providerConnectionId: "pc-locked" })),
+    );
+
+    expect(response.status).toBe(403);
+    expect((await response.json()) as { error: string }).toMatchObject({
+      error: /plan does not cover/i,
+    });
+    expect(createConnectionWithCatalogValidation).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  test("a 401 portal is advisory here too: the create still goes through", async () => {
+    getProviderCatalogMock.mockImplementationOnce(realServiceLookup);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401 }));
+    vi.mocked(createConnectionWithCatalogValidation).mockResolvedValue({
+      ok: true,
+      created: true,
+      connection: createdConnection,
+    } as never);
+
+    const response = await action(buildArgs(postRequest(validPayload)));
+
+    expect(response.status).toBe(201);
+    expect(createConnectionWithCatalogValidation).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
   });
 
   test("invalid JSON body is a 400", async () => {
