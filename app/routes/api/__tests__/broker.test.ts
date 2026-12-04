@@ -25,6 +25,17 @@ vi.mock("~/.server/auth/jobCredentialStore", () => ({
   resolveBatchAccessToken: resolveBatchAccessTokenMock,
 }));
 
+const prismaConnectionFindFirstMock = vi.hoisted(() => vi.fn());
+vi.mock("~/.server/db/prisma", () => ({
+  prisma: { connectionConfig: { findFirst: prismaConnectionFindFirstMock } },
+}));
+
+const getProviderCatalogMock = vi.hoisted(() => vi.fn());
+vi.mock("~/.server/providers/providerCatalog.server", () => ({
+  getProviderCatalog: getProviderCatalogMock,
+  resolveConnectionProviderWithGrants: vi.fn(),
+}));
+
 const stsSendMock = vi.hoisted(() => vi.fn());
 vi.mock("@aws-sdk/client-sts", () => ({
   STSClient: class {
@@ -85,6 +96,10 @@ beforeEach(() => {
   resolveJobBindingMock.mockResolvedValue(BINDING);
   resolveBatchAccessTokenMock.mockResolvedValue(ACCESS_TOKEN);
   stsSendMock.mockResolvedValue(STS_CREDENTIALS);
+  // No ledger row: the entitlement re-check only ever narrows — a legacy row
+  // without its connection keeps minting.
+  prismaConnectionFindFirstMock.mockResolvedValue(null);
+  getProviderCatalogMock.mockReset();
 });
 
 describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () => {
@@ -314,5 +329,81 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
     await action(args(buildRequest({ token: PRESENTED_TOKEN })));
 
     expect(stsSendMock.mock.calls[0]?.[0].input.RoleSessionName).toContain("submitting-user-42");
+  });
+
+  test("refuses a job whose provider the org's plan has since stopped covering", async () => {
+    const { resolveConnectionProviderWithGrants } =
+      await import("~/.server/providers/providerCatalog.server");
+    const catalog = { providerConnections: [], providerRoles: [] };
+    prismaConnectionFindFirstMock.mockResolvedValue({
+      id: "c1",
+      organization: "testcorp",
+      providerConnectionId: "pc-1",
+      bucketName: "data-bucket",
+      grants: [],
+    });
+    getProviderCatalogMock.mockResolvedValue(catalog);
+    vi.mocked(resolveConnectionProviderWithGrants).mockReturnValue({
+      providerType: "aws",
+      endpoint: null,
+      region: "eu-central-1",
+      allowsSharing: false,
+      grants: [],
+      isPublic: false,
+      entitled: false,
+    });
+
+    const response = (await action(args(buildRequest({ token: PRESENTED_TOKEN })))) as Response;
+
+    expect(response.status).toBe(402);
+    const body = (await response.json()) as { error: string };
+    expect(body.error).toMatch(/free plan/);
+    expect(stsSendMock).not.toHaveBeenCalled();
+  });
+
+  test("mints for an entitled provider whose connection row still resolves", async () => {
+    const { resolveConnectionProviderWithGrants } =
+      await import("~/.server/providers/providerCatalog.server");
+    prismaConnectionFindFirstMock.mockResolvedValue({
+      id: "c1",
+      organization: "testcorp",
+      providerConnectionId: "pc-1",
+      bucketName: "data-bucket",
+      grants: [],
+    });
+    getProviderCatalogMock.mockResolvedValue({ providerConnections: [], providerRoles: [] });
+    vi.mocked(resolveConnectionProviderWithGrants).mockReturnValue({
+      providerType: "aws",
+      endpoint: null,
+      region: "eu-central-1",
+      allowsSharing: false,
+      grants: [],
+      isPublic: false,
+      entitled: true,
+    });
+
+    const response = (await action(args(buildRequest({ token: PRESENTED_TOKEN })))) as Response;
+
+    expect(response.status).toBe(200);
+    expect(stsSendMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("answers 503, not a refusal, when the row's provider no longer resolves in the catalog", async () => {
+    const { resolveConnectionProviderWithGrants } =
+      await import("~/.server/providers/providerCatalog.server");
+    prismaConnectionFindFirstMock.mockResolvedValue({
+      id: "c1",
+      organization: "testcorp",
+      providerConnectionId: "pc-gone",
+      bucketName: "data-bucket",
+      grants: [],
+    });
+    getProviderCatalogMock.mockResolvedValue({ providerConnections: [], providerRoles: [] });
+    vi.mocked(resolveConnectionProviderWithGrants).mockReturnValue(undefined);
+
+    const response = (await action(args(buildRequest({ token: PRESENTED_TOKEN })))) as Response;
+
+    expect(response.status).toBe(503);
+    expect(stsSendMock).not.toHaveBeenCalled();
   });
 });

@@ -225,6 +225,34 @@ describe("getAllSessionCredentials", () => {
     expect(mockSend).toHaveBeenCalledTimes(1);
   });
 
+  test("the ids the gate named this request are honored ahead of the probe's own answer", async () => {
+    // The probe resolves each connection's facts best-effort, so it can report
+    // nothing for a connection the gate already refused. The gate's ids reach
+    // the resolver first and are never minted for.
+    const sessionData = {
+      ...mockSessionData,
+      credentials: { org1: { "gate-named": mock.credentials({ AccessKeyId: "stale" }) } },
+    };
+    const probe = vi.fn(async () => []);
+
+    const result = await getAllSessionCredentials(
+      sessionData,
+      [
+        mock.connectionConfig({ id: "gate-named", name: "gate-named" }),
+        mock.connectionConfig({ id: "browsable", name: "browsable" }),
+      ],
+      SESSION_ID,
+      "org1",
+      probe,
+      ["gate-named"],
+    );
+
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(result.credentials["gate-named"]).toBeUndefined();
+    expect(result.credentials["browsable"]).toEqual(mockCredentials);
+  });
+
   test("a public connection never mints, records no error, and prunes a stale credential", async () => {
     vi.mocked(getProviderCatalog).mockResolvedValue(
       mock.providerCatalog({
@@ -278,6 +306,137 @@ describe("getAllSessionCredentials", () => {
       accessLevel: "read-only",
       allowsSharing: false,
     });
+  });
+
+  test("a provider the plan does not entitle never mints and prunes its cached credential", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(
+      mock.providerCatalog({
+        providerConnections: [
+          mock.providerConnection({ id: "pc-mock", entitled: false }),
+          mock.providerConnection({ id: "pc-paid" }),
+        ],
+        providerRoles: [
+          mock.providerRole({ providerConnectionId: "pc-mock", accessLevel: "read-write" }),
+          mock.providerRole({ providerConnectionId: "pc-paid", accessLevel: "read-write" }),
+        ],
+      }),
+    );
+    const sessionData = {
+      ...mockSessionData,
+      credentials: { org1: { "free-conn": mock.credentials({ AccessKeyId: "stale" }) } },
+    };
+
+    const result = await getAllSessionCredentials(
+      sessionData,
+      [
+        mock.connectionConfig({ id: "free-conn", name: "free-conn" }),
+        mock.connectionConfig({
+          id: "paid-conn",
+          name: "paid-conn",
+          providerConnectionId: "pc-paid",
+        }),
+      ],
+      SESSION_ID,
+      "org1",
+    );
+
+    // Only the entitled sibling minted, and the stale credential the free
+    // provider held is gone rather than left to outlive the downgrade.
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(result.credentials["free-conn"]).toBeUndefined();
+    // Not a broken connection: no mint error, no error dot.
+    expect(result.errors["free-conn"]).toBeUndefined();
+    expect(result.credentials["paid-conn"]).toEqual(mockCredentials);
+    expect(result.providers["free-conn"]).toMatchObject({ entitled: false });
+  });
+
+  test("a gate-locked connection never mints and prunes its cached credential", async () => {
+    const sessionData = {
+      ...mockSessionData,
+      credentials: { org1: { "locked-conn": mock.credentials({ AccessKeyId: "stale" }) } },
+    };
+
+    const result = await getAllSessionCredentials(
+      sessionData,
+      [
+        mock.connectionConfig({ id: "locked-conn", name: "locked-conn" }),
+        mock.connectionConfig({ id: "private-conn", name: "private-conn" }),
+      ],
+      SESSION_ID,
+      "org1",
+      async () => [{ id: "locked-conn" }],
+    );
+
+    // Only the browsable sibling minted.
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(result.credentials["locked-conn"]).toBeUndefined();
+    // A lock is not a broken connection: no mint error, no error dot.
+    expect(result.errors["locked-conn"]).toBeUndefined();
+    expect(result.credentials["private-conn"]).toEqual(mockCredentials);
+    expect(result.lockedConnections).toEqual([{ id: "locked-conn" }]);
+  });
+
+  test("an all-locked org mints nothing at all", async () => {
+    const result = await getAllSessionCredentials(
+      mockSessionData,
+      [mock.connectionConfig({ id: "locked-conn", name: "locked-conn" })],
+      SESSION_ID,
+      "org1",
+      async () => [{ id: "locked-conn" }],
+    );
+
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(result.credentials).toEqual({});
+  });
+
+  test("the lock probe is asked once, with this pass's own provider facts", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(
+      mock.providerCatalog({
+        providerConnections: [
+          mock.providerConnection({ id: "pc-private", isPublic: false }),
+          mock.providerConnection({ id: "pc-public", isPublic: true }),
+        ],
+      }),
+    );
+    const probe = vi.fn(async () => []);
+
+    await getAllSessionCredentials(
+      mockSessionData,
+      [
+        mock.connectionConfig({
+          id: "conn-private",
+          name: "conn-private",
+          providerConnectionId: "pc-private",
+        }),
+        mock.connectionConfig({
+          id: "conn-public",
+          name: "conn-public",
+          providerConnectionId: "pc-public",
+          grants: [mock.connectionGrant({ accessLevel: "read-only" })],
+        }),
+      ],
+      SESSION_ID,
+      "org1",
+      probe,
+    );
+
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith([
+      { connectionId: "conn-private", isPublic: false },
+      { connectionId: "conn-public", isPublic: true },
+    ]);
+  });
+
+  test("no probe means no locks — callers that do not gate are unchanged", async () => {
+    const result = await getAllSessionCredentials(
+      mockSessionData,
+      [mock.connectionConfig({ id: "new-conn", name: "new-conn" })],
+      SESSION_ID,
+      "org1",
+    );
+
+    expect(result.lockedConnections).toEqual([]);
+    expect(result.credentials["new-conn"]).toEqual(mockCredentials);
   });
 
   test("a public connection's discovered region outranks the provider's default", async () => {

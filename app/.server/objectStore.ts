@@ -9,6 +9,7 @@ import {
 
 import type { ConnectionConfigWithGrants } from "./auth/authMiddleware";
 import { exchangePortalAccessToken, exchangeOrgIdToken } from "./auth/orgTokenExchange";
+import { entitlementRefusal } from "./connections/connectionEntitlement.server";
 import { hostRequestStorage } from "./hostRequestContext";
 import { getBucketCatalog } from "./providers/bucketCatalog.server";
 import {
@@ -74,6 +75,11 @@ async function resolveWritableConnection(
   const connectionProvider = resolveConnectionProviderWithGrants(catalog, config, bucketCatalog);
   if (!connectionProvider) {
     throw new Error(`Connection "${connectionId}" has a stale provider reference`);
+  }
+  // This surface mints its own STS session straight from the catalog, outside
+  // the credential pass, so the plan check has to happen here too.
+  if (!connectionProvider.isPublic && connectionProvider.entitled === false) {
+    throw entitlementRefusal(organization);
   }
 
   if (requireWrite && !permitsGeneralWrite(connectionProvider.grants)) {

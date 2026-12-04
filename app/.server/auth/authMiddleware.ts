@@ -13,6 +13,7 @@ import {
 } from "./getUserInfo";
 import { getPreferredOrg, setPreferredOrg } from "./orgPreference.server";
 import { withHostRequestContext } from "../hostRequestContext";
+import { lockedConnectionRedirect } from "./lockedConnectionRedirect";
 import { refreshAccessTokenWithLock } from "./refreshAuthTokens";
 import { sessionContext } from "./sessionMiddleware";
 import {
@@ -24,9 +25,11 @@ import {
 import { verifyIdToken } from "./verifyIdToken";
 import { ConnectionConfig, ConnectionGrant } from "~/.generated/client";
 import type { ClientConnectionProvider } from "~/.server/auth/getSessionCredentials";
+import { lockedConnections, resolveGateResource } from "~/.server/gateResourceFacts.server";
 import { createLabel } from "~/.server/logging";
 import { runGates } from "~/.server/pluginGates";
 import { listConnections } from "~/routes/connections/connections.server";
+import type { LockedConnection } from "~/utils/lockedConnection";
 import {
   isOrgAgnosticPath,
   orgPath,
@@ -46,11 +49,14 @@ export interface AuthContextData extends Omit<SessionData, "credentials"> {
   /** The org this request resolved (URL `/:org` or the session default). */
   requestOrganization: string;
   /** The request org's entitlements, derived once per request from the
-   * membership map — the profile itself carries no projected copy. */
+   * membership map. */
   entitlements: OrgEntitlements;
-  /** THIS request org's credentials — flat connectionId → Credentials; other
+  /** The request org's credentials — flat connectionId → Credentials; other
    * orgs' credentials never enter the request context. */
   credentials: ConnectionsCredentials;
+  /** Connections a plugin gate reported visible-locked: listed and deletable,
+   * never browsable. Empty when no gate locked anything. */
+  lockedConnections: LockedConnection[];
 }
 
 export const authContext = createContext<AuthContextData>();
@@ -129,19 +135,28 @@ const fetchAllCredentials = async (
   sessionData: SessionData,
   sessionId: string,
   organization: string,
+  preLockedConnectionIds: readonly string[],
 ): Promise<{
   sessionData: SessionData;
   connectionConfigs: ConnectionConfigWithGrants[];
   credentialErrors: Record<string, string>;
   connectionProviders: Record<string, ClientConnectionProvider>;
+  lockedConnections: LockedConnection[];
 }> => {
   const connectionConfigs = await listConnections(sessionData.user, organization);
 
-  const { credentials, errors, providers } = await getAllSessionCredentials(
+  const {
+    credentials,
+    errors,
+    providers,
+    lockedConnections: locked,
+  } = await getAllSessionCredentials(
     sessionData,
     connectionConfigs,
     sessionId,
     organization,
+    (facts) => lockedConnections(sessionData.user, organization, facts),
+    preLockedConnectionIds,
   );
 
   return {
@@ -161,6 +176,7 @@ const fetchAllCredentials = async (
     connectionConfigs,
     credentialErrors: errors,
     connectionProviders: providers,
+    lockedConnections: locked,
   };
 };
 
@@ -187,40 +203,104 @@ interface AuthenticatedRequest {
 }
 
 /**
- * Runs the plugin gates for the request, before any ConnectionConfig query so a
- * zero-org or gated session cannot fall through to an unscoped tenant read;
- * gates receive only the PII-free identity projection. Returns the gate's
- * redirect/deny response, or undefined to continue.
+ * The JSON body a gate's refusal serializes: the message as `error`, plus the
+ * CTA a UI can render beside it.
+ */
+const refusalBody = (
+  outcome: { message?: string; resolveUrl?: string; resolveLabel?: string },
+  fallback: string,
+): string =>
+  JSON.stringify({
+    error: outcome.message ?? fallback,
+    ...(outcome.resolveUrl ? { resolveUrl: outcome.resolveUrl } : {}),
+    ...(outcome.resolveLabel ? { resolveLabel: outcome.resolveLabel } : {}),
+  });
+
+/**
+ * Runs the plugin gates ahead of credential minting, so a gated session cannot
+ * fall through to an unscoped tenant read; gates receive only the PII-free
+ * identity projection plus the resource facts this request names.
  */
 const applyGates = async (
   request: Request,
   url: URL,
   sessionData: SessionData,
+  session: CytarioSession,
   requestOrganization: string | undefined,
-): Promise<Response | undefined> => {
+): Promise<{ response?: Response; lockedConnections: LockedConnection[] }> => {
+  // Resolved only when a gate exists to read them, and best-effort: an unknown
+  // fact is absent, never guessed.
+  const resource = requestOrganization
+    ? await resolveGateResource({
+        request,
+        url,
+        user: sessionData.user,
+        organization: requestOrganization,
+        sessionId: session.id,
+        authTokens: sessionData.authTokens,
+      })
+    : undefined;
+
   const outcome = await runGates({
     url: url.toString(),
     method: request.method,
     // toIdentity derives the request org's entitlements (groups, scopes,
     // attributes) from the membership map — gates decide per-org.
     identity: toIdentity(sessionData.user, requestOrganization),
+    ...(resource ? { resource } : {}),
   });
 
   if (outcome.kind === "redirect") {
     console.info(`${label} Gate redirect to ${outcome.url}`);
-    return redirect(outcome.url);
+    return { response: redirect(outcome.url), lockedConnections: [] };
   }
 
   if (outcome.kind === "deny") {
     const status = outcome.status ?? 403;
     console.info(`${label} Gate denied request with status ${status}`);
-    return new Response(JSON.stringify({ error: outcome.message ?? "Request denied" }), {
-      status,
-      headers: { "Content-Type": "application/json" },
-    });
+    return {
+      response: new Response(refusalBody(outcome, "Request denied"), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      }),
+      lockedConnections: [],
+    };
   }
 
-  return undefined;
+  if (outcome.kind === "lock") {
+    // A lock naming the connection this request addresses answers the request
+    // itself: a document navigation redirects to the listing, a data/API request
+    // gets a 402 rather than a 302 to an HTML page it cannot render.
+    const requestedConnectionId = resource?.connectionId;
+    if (requestedConnectionId && outcome.connectionIds.includes(requestedConnectionId)) {
+      console.info(`${label} Gate locked the requested connection ${requestedConnectionId}`);
+      if (wantsJsonResponse(request, url.pathname)) {
+        return {
+          response: new Response(refusalBody(outcome, "Request locked"), {
+            status: 402,
+            headers: { "Content-Type": "application/json" },
+          }),
+          lockedConnections: [],
+        };
+      }
+      return {
+        response: await lockedConnectionRedirect(session, requestOrganization, outcome),
+        lockedConnections: [],
+      };
+    }
+    // Nothing this request names: it proceeds, and the ids render locked
+    // wherever the host lists them.
+    return {
+      lockedConnections: outcome.connectionIds.map((id) => ({
+        id,
+        ...(outcome.message ? { message: outcome.message } : {}),
+        ...(outcome.resolveUrl ? { resolveUrl: outcome.resolveUrl } : {}),
+        ...(outcome.resolveLabel ? { resolveLabel: outcome.resolveLabel } : {}),
+      })),
+    };
+  }
+
+  return { lockedConnections: [] };
 };
 
 const noOrganizationResponse = (request: Request, pathname: string): Response => {
@@ -287,6 +367,7 @@ const proceedAuthenticated = async (
   { context, session, next }: AuthenticatedRequest,
   sessionData: SessionData,
   requestOrganization: string,
+  gateLockedConnections: LockedConnection[],
   persistCredentials: (credentials: SessionData["credentials"]) => Promise<void>,
 ): Promise<unknown> => {
   // The request org drives everything below: the derived entitlements
@@ -301,13 +382,27 @@ const proceedAuthenticated = async (
     connectionConfigs,
     credentialErrors,
     connectionProviders,
-  } = await fetchAllCredentials(sessionData, session.id, requestOrganization);
+    lockedConnections: probedLockedConnections,
+  } = await fetchAllCredentials(
+    sessionData,
+    session.id,
+    requestOrganization,
+    gateLockedConnections.map((locked) => locked.id),
+  );
 
   // fetchAllCredentials already merged the refreshed slice into the per-org
   // map under the request org; persist that map, and expose the request org's
   // slice in the context — consumers read a flat connectionId → Credentials
   // record for THEIR org and never see another org's credentials.
   await persistCredentials(withCredentials.credentials);
+
+  // The probe answers per connection; the gate that ran on this request may
+  // have named ids without per-connection copy. The probe wins where it knows
+  // the row; a gate-named id it did not reach is kept so the listing still
+  // renders it locked.
+  const lockedById = new Map<string, LockedConnection>();
+  for (const locked of gateLockedConnections) lockedById.set(locked.id, locked);
+  for (const locked of probedLockedConnections) lockedById.set(locked.id, locked);
 
   context.set(authContext, {
     ...sessionData,
@@ -316,6 +411,7 @@ const proceedAuthenticated = async (
     connectionConfigs,
     credentialErrors,
     connectionProviders,
+    lockedConnections: [...lockedById.values()],
     sessionId: session.id,
     requestOrganization,
   });
@@ -352,17 +448,22 @@ export const authMiddleware: MiddlewareFunction = async (
   let updatedSessionData = sessionData as SessionData;
   const incomingHint = await readActiveOrgHint(request.headers.get("cookie"));
 
-  // Request org BEFORE the gates: a gate's decision is org-scoped (it reads
-  // the org's attributes — e.g. subscription state), so it must see the
-  // identity projected to the org this request acts in. Resolution here is a
-  // pure membership-map read — no tenant query runs before the gates.
+  // Resolved before the gates: a gate's decision is org-scoped, so it must see
+  // the identity projected to the org this request acts in. This is a pure
+  // membership-map read — no tenant query runs before the gates.
   const requestOrganization =
     resolveRequestOrganization(url, updatedSessionData.user) ??
     (await resolveDefaultOrganization(updatedSessionData.user, incomingHint));
 
-  const gateResponse = await applyGates(request, url, updatedSessionData, requestOrganization);
-  if (gateResponse) {
-    return gateResponse;
+  const gateResult = await applyGates(
+    request,
+    url,
+    updatedSessionData,
+    session,
+    requestOrganization,
+  );
+  if (gateResult.response) {
+    return gateResult.response;
   }
   const urlOrg = organizationFromApiPath(url.pathname) ?? organizationFromPath(url.pathname);
   // A path under the /:org subtree whose first segment is NOT a membership
@@ -442,6 +543,7 @@ export const authMiddleware: MiddlewareFunction = async (
         { context, session, next },
         updatedSessionData,
         requestOrganization!,
+        gateResult.lockedConnections,
         async (credentials) => {
           if (credentials !== sessionData.credentials) {
             session.set("credentials", credentials);
@@ -472,6 +574,9 @@ export const authMiddleware: MiddlewareFunction = async (
       { context, session, next },
       refreshedSessionData,
       refreshedRequestOrg,
+      // The gate ran in the pre-refresh org; a verdict about another org's
+      // connections must never reach this request's listings.
+      refreshedRequestOrg === requestOrganization ? gateResult.lockedConnections : [],
       async (credentials) => {
         session.set("credentials", credentials);
         await sessionStorage.commitSession(session);

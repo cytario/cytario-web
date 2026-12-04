@@ -1322,6 +1322,46 @@ describe("JobLedger tenant isolation (SDS-CY-080900/010099)", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  test("record rejects a connection whose provider the plan does not entitle — the ledger would pin a mintable role", async () => {
+    vi.spyOn(prisma.connectionConfig, "findFirst").mockResolvedValue({
+      id: "c1",
+      providerConnectionId: "pc-private",
+      grants: [{ accessLevel: "read-write" }],
+    } as never);
+    getProviderCatalogMock.mockResolvedValueOnce(EMPTY_CATALOG);
+    resolveConnectionProviderWithGrantsMock.mockReturnValueOnce({
+      providerType: "aws",
+      endpoint: null,
+      region: "eu-central-1",
+      allowsSharing: false,
+      isPublic: false,
+      entitled: false,
+      grants: [{ scope: "*", roleArn: "arn:aws:iam::123:role/storage", accessLevel: "read-write" }],
+    });
+    const create = vi.spyOn(prisma.jobLedgerEntry, "create").mockResolvedValue({} as never);
+
+    await withHostRequestContext(mockRequestData, async () => {
+      await expect(
+        hostCapabilities.jobLedger().record({
+          id: "",
+          status: "Pending",
+          batchId: "batch-1",
+          offlineSessionId: "sess-1",
+          organization: "testcorp",
+          owner: "user-123",
+          inputS3Uris: [],
+          outputS3Uri: "s3://bucket/output/",
+          connectionId: "c1",
+          roleArn: "",
+          region: "",
+          s3Endpoint: null,
+          jobToken: "job-session-token",
+        }),
+      ).rejects.toMatchObject({ status: 402 });
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+
   test("record rejects an ARN-less grant (a public provider's synthesized grant) — fail closed", async () => {
     vi.spyOn(prisma.connectionConfig, "findFirst").mockResolvedValue({
       id: "c1",

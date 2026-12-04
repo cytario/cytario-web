@@ -9,6 +9,7 @@ import {
 } from "~/.server/connections/createConnection.server";
 import { jsonError } from "~/.server/httpResponse";
 import { createLabel } from "~/.server/logging";
+import { getProviderCatalog } from "~/.server/providers/providerCatalog.server";
 import { serviceConnectionSchema } from "~/routes/connections/connection.schema";
 
 const label = createLabel("connections-api", "cyan");
@@ -123,6 +124,28 @@ export async function action(args: ActionFunctionArgs): Promise<Response> {
   const managedBuckets = managedBucketAllowlist();
   if (payload.managedExternally && !managedBuckets.includes(payload.bucketName)) {
     return jsonError(422, `Bucket "${payload.bucketName}" is not a platform-managed bucket.`);
+  }
+
+  // A provider the org's plan does not cover must not back a new connection
+  // regardless of who asks — a plain 403: this channel carries no upgrade
+  // surface.
+  try {
+    const catalog = await getProviderCatalog(payload.organization);
+    const provider = catalog.providerConnections.find((c) => c.id === payload.providerConnectionId);
+    if (provider && !provider.isPublic && provider.entitled === false) {
+      console.warn(
+        `${label} refused create for org "${payload.organization}": provider ${provider.id} is not entitled`,
+      );
+      return jsonError(403, "The organization's plan does not cover this provider connection.");
+    }
+  } catch (error) {
+    // Advisory for the trusted caller: an unavailable lookup must not block
+    // onboarding, which the create's own validation re-reports as a 422.
+    console.warn(
+      `${label} provider catalog unavailable during entitlement check: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
   }
 
   const result = await createConnectionWithCatalogValidation(

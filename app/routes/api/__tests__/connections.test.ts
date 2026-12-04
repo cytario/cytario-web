@@ -33,6 +33,10 @@ vi.mock("~/.server/connections/createConnection.server", async () => {
     createConnectionWithCatalogValidation: vi.fn(),
   };
 });
+const getProviderCatalogMock = vi.hoisted(() => vi.fn());
+vi.mock("~/.server/providers/providerCatalog.server", () => ({
+  getProviderCatalog: getProviderCatalogMock,
+}));
 vi.mock("~/routes/connections/connectionGrant.server", () => ({
   applyGrantsAndRecordStatus: vi.fn(),
   validateBucketRef: vi.fn(),
@@ -88,6 +92,15 @@ beforeEach(() => {
   vi.clearAllMocks();
   process.env.CONNECTIONS_API_SECRET = SECRET;
   process.env.CONNECTIONS_API_MANAGED_BUCKETS = "demo-bucket";
+  getProviderCatalogMock.mockReset();
+  // Tests that do not assert on the entitlement check get an entitled provider.
+  getProviderCatalogMock.mockResolvedValue({
+    providerConnections: [
+      mock.providerConnection({ id: "pc-mock", entitled: true }),
+      mock.providerConnection({ id: "pc-locked", entitled: false }),
+    ],
+    providerRoles: [],
+  });
 });
 
 describe("auth", () => {
@@ -243,6 +256,32 @@ describe("create", () => {
     expect(response.status).toBe(422);
     const body = await response.json();
     expect(body.error).toBe("The connection to the admin portal is unavailable right now.");
+  });
+
+  test("a provider the org's plan does not cover is refused with 403 before any write", async () => {
+    const response = await action(
+      buildArgs(postRequest({ ...validPayload, providerConnectionId: "pc-locked" })),
+    );
+
+    expect(response.status).toBe(403);
+    expect((await response.json()) as { error: string }).toMatchObject({
+      error: /plan does not cover/i,
+    });
+    expect(createConnectionWithCatalogValidation).not.toHaveBeenCalled();
+  });
+
+  test("an unavailable catalog lookup does not block the trusted create", async () => {
+    getProviderCatalogMock.mockRejectedValue(new Error("portal down"));
+    vi.mocked(createConnectionWithCatalogValidation).mockResolvedValue({
+      ok: true,
+      created: true,
+      connection: createdConnection,
+    } as never);
+
+    const response = await action(buildArgs(postRequest(validPayload)));
+
+    expect(response.status).toBe(201);
+    expect(createConnectionWithCatalogValidation).toHaveBeenCalledOnce();
   });
 
   test("invalid JSON body is a 400", async () => {
