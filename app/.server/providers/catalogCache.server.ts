@@ -22,19 +22,26 @@ export interface CatalogCache<T> {
 }
 
 /**
- * Fail-closed fetch-through cache for whole-org catalogs: always refetches on
- * demand, coalesces concurrent callers onto one in-flight promise, serves a
- * successful result only within the burst window, and memoizes failures for
+ * Fetch-through cache for whole-org catalogs: always refetches on demand,
+ * coalesces concurrent callers onto one in-flight promise, serves a successful
+ * result only within the burst window, and memoizes failures for
  * `providers.catalogFailureBackoffMs` so an outage fails fast instead of
  * round-tripping the portal per request. Expired results are never reused.
  *
+ * The cache key comes from the caller (`buildCacheKey`) and must already
+ * separate the auth modes — a token-bearing and a service-auth lookup of the
+ * same org hit different cache entries, so one's failure is never handed to
+ * the other.
+ *
  * `retryFailure` exempts a failure from memoization: a refusal tied to the
  * caller's own token — a session minted before the organization existed —
- * heals on the next request once the session carries the org.
+ * heals on the next request once the session carries the org. A failure the
+ * caller cannot influence (a bad service secret) must stay memoized so it
+ * fails fast.
  */
 export function createCatalogCache<T>(
   fetchCatalog: (organization: string, accessToken?: string) => Promise<T>,
-  buildCacheKey: (organization: string) => string,
+  buildCacheKey: (organization: string, accessToken?: string) => string,
   retryFailure?: (error: unknown) => boolean,
 ): CatalogCache<T> {
   const cache = new Map<string, CatalogCacheEntry<T>>();
@@ -47,7 +54,7 @@ export function createCatalogCache<T>(
   }
 
   async function get(organization: string, accessToken?: string): Promise<T> {
-    const cacheKey = buildCacheKey(organization);
+    const cacheKey = buildCacheKey(organization, accessToken);
     const now = Date.now();
 
     const cached = cache.get(cacheKey);

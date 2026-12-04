@@ -1,6 +1,7 @@
 import { load as loadYaml } from "js-yaml";
 import { readFile } from "node:fs/promises";
 
+import { CONNECTIONS_API_SECRET_HEADER } from "~/.server/connections/connectionsApiAuth.server";
 import { createLabel } from "~/.server/logging";
 import { findBucketByName } from "~/.server/providers/bucketCatalog.server";
 import { createCatalogCache } from "~/.server/providers/catalogCache.server";
@@ -70,8 +71,12 @@ export const providerCatalogCache = createCatalogCache<ProviderCatalog>(
         ? await fetchPortalCatalog(organization, accessToken)
         : await loadOssCatalog(),
     ),
-  (organization) =>
-    cytarioConfig.providers.source === "portal" ? `portal:${organization}` : "oss",
+  (organization, accessToken) =>
+    cytarioConfig.providers.source === "portal"
+      ? accessToken
+        ? `portal:${organization}`
+        : `portal-svc:${organization}`
+      : "oss",
   (error) => error instanceof PortalLookupUnauthorizedError,
 );
 
@@ -82,14 +87,29 @@ export async function getProviderCatalog(
   return providerCatalogCache.get(organization, accessToken);
 }
 
+/**
+ * Service-authenticated lookup: the portal resolves the org by alias from its
+ * database, trusting the connections-API secret — no user bearer involved, so
+ * it also works for callers holding no user token (the credential broker, the
+ * service-create channel).
+ */
+export async function getProviderCatalogForService(organization: string): Promise<ProviderCatalog> {
+  return providerCatalogCache.get(organization);
+}
+
 async function fetchPortalCatalog(
   organization: string,
   accessToken?: string,
 ): Promise<ProviderCatalog> {
-  const { portalInternalUrl, lookupSecret } = cytarioConfig.providers;
+  const { portalInternalUrl, lookupSecret, connectionsApiSecret } = cytarioConfig.providers;
   if (!portalInternalUrl || !lookupSecret) {
     throw new Error(
       "Provider lookup is misconfigured: PORTAL_INTERNAL_URL and PROVIDERS_LOOKUP_SECRET are required in an admin-portal build.",
+    );
+  }
+  if (!accessToken && !connectionsApiSecret) {
+    throw new Error(
+      "Service-authenticated provider lookup is misconfigured: CONNECTIONS_API_SECRET is required when no user token is presented.",
     );
   }
 
@@ -101,6 +121,8 @@ async function fetchPortalCatalog(
   };
   if (accessToken) {
     headers["Authorization"] = `Bearer ${accessToken}`;
+  } else {
+    headers[CONNECTIONS_API_SECRET_HEADER] = connectionsApiSecret!;
   }
 
   let response: Response;
@@ -118,9 +140,10 @@ async function fetchPortalCatalog(
 
   if (!response.ok) {
     console.error(`${label} Provider lookup returned ${response.status}`);
-    // The portal refusing this token — often a session minted before the org
-    // existed; thrown as its own class so the cache never pins it.
-    if (response.status === 401) {
+    // The portal refusing a USER token — often a session minted before the org
+    // existed — heals on the next request, so the cache never pins it. A
+    // service-auth 401 is a bad secret and fails fast like any other fault.
+    if (response.status === 401 && accessToken) {
       throw new PortalLookupUnauthorizedError();
     }
     throw new Error(

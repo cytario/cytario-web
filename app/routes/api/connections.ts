@@ -9,7 +9,7 @@ import {
 } from "~/.server/connections/createConnection.server";
 import { jsonError } from "~/.server/httpResponse";
 import { createLabel } from "~/.server/logging";
-import { getProviderCatalog } from "~/.server/providers/providerCatalog.server";
+import { getProviderCatalogForService } from "~/.server/providers/providerCatalog.server";
 import { serviceConnectionSchema } from "~/routes/connections/connection.schema";
 
 const label = createLabel("connections-api", "cyan");
@@ -130,7 +130,7 @@ export async function action(args: ActionFunctionArgs): Promise<Response> {
   // regardless of who asks — a plain 403: this channel carries no upgrade
   // surface.
   try {
-    const catalog = await getProviderCatalog(payload.organization);
+    const catalog = await getProviderCatalogForService(payload.organization);
     const provider = catalog.providerConnections.find((c) => c.id === payload.providerConnectionId);
     if (provider && !provider.isPublic && provider.entitled === false) {
       console.warn(

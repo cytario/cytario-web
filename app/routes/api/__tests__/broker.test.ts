@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
+import { providerCatalogCache } from "~/.server/providers/providerCatalog.server";
 import { action } from "~/routes/api/broker";
 
 // The job token resolves to a ledger row server-side; nothing in the request
@@ -30,11 +31,25 @@ vi.mock("~/.server/db/prisma", () => ({
   prisma: { connectionConfig: { findFirst: prismaConnectionFindFirstMock } },
 }));
 
-const getProviderCatalogMock = vi.hoisted(() => vi.fn());
-vi.mock("~/.server/providers/providerCatalog.server", () => ({
-  getProviderCatalog: getProviderCatalogMock,
-  resolveConnectionProviderWithGrants: vi.fn(),
-}));
+// The entitlement re-check runs through the REAL provider-catalog cache: the
+// portal stub refuses any request without the service secret, so a mint only
+// succeeds when the broker's service-auth lookup is wired correctly.
+vi.mock("~/config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/config")>();
+  return {
+    cytarioConfig: {
+      ...actual.cytarioConfig,
+      providers: {
+        ...actual.cytarioConfig.providers,
+        source: "portal",
+        portalInternalUrl: "http://portal.internal:4000",
+        lookupSecret: "lookup-secret",
+        connectionsApiSecret: "conn-secret",
+        catalogFailureBackoffMs: 5_000,
+      },
+    },
+  };
+});
 
 const stsSendMock = vi.hoisted(() => vi.fn());
 vi.mock("@aws-sdk/client-sts", () => ({
@@ -99,8 +114,52 @@ beforeEach(() => {
   // No ledger row: the entitlement re-check only ever narrows — a legacy row
   // without its connection keeps minting.
   prismaConnectionFindFirstMock.mockResolvedValue(null);
-  getProviderCatalogMock.mockReset();
+  providerCatalogCache.clear();
+  // Portal contract: 401 without a bearer or the service secret, 200 with it.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_url: URL | string, init?: { headers: Record<string, string> }) => {
+      const authorized =
+        init?.headers["X-Connections-API-Secret"] === "conn-secret" ||
+        typeof init?.headers["Authorization"] === "string";
+      return Promise.resolve(
+        authorized
+          ? { ok: true, json: () => Promise.resolve(PORTAL_CATALOG) }
+          : { ok: false, status: 401 },
+      );
+    }),
+  );
 });
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const PORTAL_CATALOG = {
+  providerConnections: [
+    {
+      id: "pc-1",
+      name: "Prod",
+      providerType: "aws",
+      endpoint: null,
+      region: "eu-central-1",
+      status: "connected",
+      isPublic: false,
+      entitled: true,
+    },
+    {
+      id: "pc-locked",
+      name: "Locked",
+      providerType: "aws",
+      endpoint: null,
+      region: "eu-central-1",
+      status: "connected",
+      isPublic: false,
+      entitled: false,
+    },
+  ],
+  providerRoles: [],
+};
 
 describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () => {
   test("returns 400 when the body carries no token", async () => {
@@ -332,25 +391,12 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
   });
 
   test("refuses a job whose provider the org's plan has since stopped covering", async () => {
-    const { resolveConnectionProviderWithGrants } =
-      await import("~/.server/providers/providerCatalog.server");
-    const catalog = { providerConnections: [], providerRoles: [] };
     prismaConnectionFindFirstMock.mockResolvedValue({
       id: "c1",
       organization: "testcorp",
-      providerConnectionId: "pc-1",
+      providerConnectionId: "pc-locked",
       bucketName: "data-bucket",
       grants: [],
-    });
-    getProviderCatalogMock.mockResolvedValue(catalog);
-    vi.mocked(resolveConnectionProviderWithGrants).mockReturnValue({
-      providerType: "aws",
-      endpoint: null,
-      region: "eu-central-1",
-      allowsSharing: false,
-      grants: [],
-      isPublic: false,
-      entitled: false,
     });
 
     const response = (await action(args(buildRequest({ token: PRESENTED_TOKEN })))) as Response;
@@ -361,9 +407,7 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
     expect(stsSendMock).not.toHaveBeenCalled();
   });
 
-  test("mints for an entitled provider whose connection row still resolves", async () => {
-    const { resolveConnectionProviderWithGrants } =
-      await import("~/.server/providers/providerCatalog.server");
+  test("the entitlement lookup authenticates to the portal as a service, not with a bearer", async () => {
     prismaConnectionFindFirstMock.mockResolvedValue({
       id: "c1",
       organization: "testcorp",
@@ -371,15 +415,23 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
       bucketName: "data-bucket",
       grants: [],
     });
-    getProviderCatalogMock.mockResolvedValue({ providerConnections: [], providerRoles: [] });
-    vi.mocked(resolveConnectionProviderWithGrants).mockReturnValue({
-      providerType: "aws",
-      endpoint: null,
-      region: "eu-central-1",
-      allowsSharing: false,
+
+    await action(args(buildRequest({ token: PRESENTED_TOKEN })));
+
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const [, init] = fetchMock.mock.calls[0] as [URL, { headers: Record<string, string> }];
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/org/providers?org=testcorp");
+    expect(init.headers["X-Connections-API-Secret"]).toBe("conn-secret");
+    expect(init.headers["Authorization"]).toBeUndefined();
+  });
+
+  test("mints for an entitled provider whose connection row still resolves", async () => {
+    prismaConnectionFindFirstMock.mockResolvedValue({
+      id: "c1",
+      organization: "testcorp",
+      providerConnectionId: "pc-1",
+      bucketName: "data-bucket",
       grants: [],
-      isPublic: false,
-      entitled: true,
     });
 
     const response = (await action(args(buildRequest({ token: PRESENTED_TOKEN })))) as Response;
@@ -389,8 +441,6 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
   });
 
   test("answers 503, not a refusal, when the row's provider no longer resolves in the catalog", async () => {
-    const { resolveConnectionProviderWithGrants } =
-      await import("~/.server/providers/providerCatalog.server");
     prismaConnectionFindFirstMock.mockResolvedValue({
       id: "c1",
       organization: "testcorp",
@@ -398,8 +448,6 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
       bucketName: "data-bucket",
       grants: [],
     });
-    getProviderCatalogMock.mockResolvedValue({ providerConnections: [], providerRoles: [] });
-    vi.mocked(resolveConnectionProviderWithGrants).mockReturnValue(undefined);
 
     const response = (await action(args(buildRequest({ token: PRESENTED_TOKEN })))) as Response;
 

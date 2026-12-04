@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 
 import { authContext } from "~/.server/auth/authMiddleware";
-import { getProviderCatalog } from "~/.server/providers/providerCatalog.server";
+import { getProviderCatalogForService } from "~/.server/providers/providerCatalog.server";
 import { loader } from "~/routes/api/cyberduck-profile.$id";
 import { getConnection } from "~/routes/connections/connections.server";
 import mock from "~/utils/__tests__/__mocks__";
@@ -12,7 +12,7 @@ vi.mock("~/.server/providers/providerCatalog.server", async () => {
   const actual = await vi.importActual<typeof import("~/.server/providers/providerCatalog.server")>(
     "~/.server/providers/providerCatalog.server",
   );
-  return { ...actual, getProviderCatalog: vi.fn() };
+  return { ...actual, getProviderCatalogForService: vi.fn() };
 });
 vi.mock("~/routes/connections/connections.server", () => ({
   getConnection: vi.fn(),
@@ -88,7 +88,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
     // The profile embeds the role ARN and STS endpoint — the mint material the
     // lock refuses.
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
     const user = mock.user({
       organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
     });
@@ -106,7 +106,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
   test("a lock on a different connection leaves this profile intact", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
     const user = mock.user({
       organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
     });
@@ -121,7 +121,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
   test("C-435 regression: member of the admin-granted group gets the admin role, not grants[0]", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
     // grants[0] is the org-root read-only grant; the user must still get admin.
     const user = mock.user({
       organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
@@ -135,7 +135,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
   test("plain org member (org-root grant only applicable) gets the read-only role", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
     const user = mock.user({ organizations: { org1: { groups: [], attributes: {} } } });
 
     const response = (await loader(buildArgs(user))) as Response;
@@ -153,7 +153,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
         ],
       }),
     );
-    vi.mocked(getProviderCatalog).mockResolvedValue(
+    vi.mocked(getProviderCatalogForService).mockResolvedValue(
       mock.providerCatalog({
         providerRoles: [
           mock.providerRole({ roleArn: ANNOTATE_ARN, accessLevel: "annotate" }),
@@ -180,7 +180,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
         grants: [mock.connectionGrant({ scope: "org1/internal", accessLevel: "annotate" })],
       }),
     );
-    vi.mocked(getProviderCatalog).mockResolvedValue(
+    vi.mocked(getProviderCatalogForService).mockResolvedValue(
       mock.providerCatalog({
         providerRoles: [mock.providerRole({ roleArn: READ_ONLY_ARN })],
       }),
@@ -199,7 +199,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
   test("catalog lookup failure degrades to 502", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalog).mockRejectedValue(new Error("catalog down"));
+    vi.mocked(getProviderCatalogForService).mockRejectedValue(new Error("catalog down"));
 
     const response = (await loader(buildArgs(mock.user()))) as Response;
 
@@ -328,7 +328,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
     test("member gets an anonymous-login profile with no OAuth, STS or rolearn", async () => {
       vi.mocked(getConnection).mockResolvedValue(publicConnection());
-      vi.mocked(getProviderCatalog).mockResolvedValue(publicCatalog());
+      vi.mocked(getProviderCatalogForService).mockResolvedValue(publicCatalog());
       const user = mock.user({
         organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
       });
@@ -352,7 +352,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
           grants: [mock.connectionGrant({ scope: "org1/private-team", accessLevel: "read-only" })],
         }),
       );
-      vi.mocked(getProviderCatalog).mockResolvedValue(publicCatalog());
+      vi.mocked(getProviderCatalogForService).mockResolvedValue(publicCatalog());
       const user = mock.user({ organizations: { org1: { groups: [], attributes: {} } } });
 
       const response = (await loader(buildArgs(user))) as Response;

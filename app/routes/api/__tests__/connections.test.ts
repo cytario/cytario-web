@@ -35,7 +35,7 @@ vi.mock("~/.server/connections/createConnection.server", async () => {
 });
 const getProviderCatalogMock = vi.hoisted(() => vi.fn());
 vi.mock("~/.server/providers/providerCatalog.server", () => ({
-  getProviderCatalog: getProviderCatalogMock,
+  getProviderCatalogForService: getProviderCatalogMock,
 }));
 vi.mock("~/routes/connections/connectionGrant.server", () => ({
   applyGrantsAndRecordStatus: vi.fn(),

@@ -16,7 +16,7 @@ import { withHostRequestContext } from "~/.server/hostRequestContext";
 import { jsonError } from "~/.server/httpResponse";
 import { createLabel } from "~/.server/logging";
 import {
-  getProviderCatalog,
+  getProviderCatalogForService,
   resolveConnectionProviderWithGrants,
 } from "~/.server/providers/providerCatalog.server";
 import { assumeRoleWithWebIdentity, sanitizeRoleSessionName } from "~/.server/stsSession";
@@ -107,7 +107,9 @@ export async function action(args: ActionFunctionArgs): Promise<Response> {
         include: { grants: true },
       });
       if (connection) {
-        const catalog = await getProviderCatalog(entry.organization);
+        // Service-auth lookup: the broker runs outside any user session, so a
+        // token-bearing portal request here would always 401.
+        const catalog = await getProviderCatalogForService(entry.organization);
         const provider = resolveConnectionProviderWithGrants(catalog, connection);
         if (!provider) {
           console.warn(
