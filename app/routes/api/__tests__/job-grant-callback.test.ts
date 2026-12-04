@@ -145,7 +145,7 @@ describe("GET /api/job-grant/callback — submit-phase failure forwarding (C-425
     expect(params.has("message")).toBe(false);
   });
 
-  test("a seat-gate denial refuses the submit before the plugin action runs", async () => {
+  test("a seat-gate denial refuses the submit before the exchange mints the grant", async () => {
     const actionMock = vi.fn();
     findOrgScopedMock.mockReturnValue({
       contribution: {
@@ -172,21 +172,32 @@ describe("GET /api/job-grant/callback — submit-phase failure forwarding (C-425
       { kind: "runAnalysis" },
     );
     expect(actionMock).not.toHaveBeenCalled();
+    // The refusal fires before the auth-code exchange: no offline grant is
+    // minted for a submission that cannot proceed.
+    expect(exchangeMock).not.toHaveBeenCalled();
+    expect(putBatchCredentialsMock).not.toHaveBeenCalled();
     expect(response.status).toBe(302);
     const location = response.headers.get("Location") ?? "";
     expect(location.startsWith("/testcorp/plugin/jobs?")).toBe(true);
     const params = new URL(location, "http://localhost").searchParams;
     expect(params.get("error")).toBe("submit_failed");
     expect(params.get("message")).toBe("The seat limit for your plan is reached.");
+    // The upgrade CTA survives the redirect.
+    expect(params.get("resolveUrl")).toBe("https://admin.cytar.io/billing?org=testcorp");
+    expect(params.get("resolveLabel")).toBe("Upgrade plan");
   });
 
-  test("an action answering a non-2xx Response is a failed submit carrying the refusal's message", async () => {
+  test("an action answering a non-2xx Response forwards its upgrade CTA too", async () => {
     const actionMock = vi.fn(
       async () =>
-        new Response(JSON.stringify({ error: "Your organization is on the free plan." }), {
-          status: 402,
-          headers: { "Content-Type": "application/json" },
-        }),
+        new Response(
+          JSON.stringify({
+            error: "Your organization is on the free plan.",
+            resolveUrl: "https://admin.cytar.io/billing?org=testcorp",
+            resolveLabel: "Upgrade plan",
+          }),
+          { status: 402, headers: { "Content-Type": "application/json" } },
+        ),
     );
     findOrgScopedMock.mockReturnValue({
       contribution: { path: "/run", action: actionMock },
@@ -198,5 +209,7 @@ describe("GET /api/job-grant/callback — submit-phase failure forwarding (C-425
     const params = new URL(response.headers.get("Location")!, "http://localhost").searchParams;
     expect(params.get("error")).toBe("submit_failed");
     expect(params.get("message")).toBe("Your organization is on the free plan.");
+    expect(params.get("resolveUrl")).toBe("https://admin.cytar.io/billing?org=testcorp");
+    expect(params.get("resolveLabel")).toBe("Upgrade plan");
   });
 });

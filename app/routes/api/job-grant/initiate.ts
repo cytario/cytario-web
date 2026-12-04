@@ -1,11 +1,14 @@
 import type { ActionFunctionArgs } from "react-router";
 
 import { authContext, authMiddleware } from "~/.server/auth/authMiddleware";
+import { toIdentity } from "~/.server/auth/getUserInfo";
 import { storePendingSubmission } from "~/.server/auth/jobGrantStorage";
 import { generateCodeChallenge, generateCodeVerifier } from "~/.server/auth/oauthState";
 import { getWellKnownEndpoints } from "~/.server/auth/wellKnownEndpoints";
 import { createLabel } from "~/.server/logging";
 import { requestDurationMiddleware } from "~/.server/requestDurationMiddleware";
+import { serverEndpointRegistry } from "~/.server/serverEndpointRegistry";
+import { consultUserMgmtGate } from "~/.server/userManagementGate";
 import { cytarioConfig } from "~/config";
 
 const label = createLabel("job-grant", "magenta");
@@ -31,9 +34,37 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
     return Response.json({ error: "Job broker client not configured" }, { status: 500 });
   }
 
-  const { requestOrganization } = args.context.get(authContext);
+  const { requestOrganization, user } = args.context.get(authContext);
   if (!requestOrganization) {
     return Response.json({ error: "Active organization required" }, { status: 403 });
+  }
+
+  // Consult the seat gate before anything is stored: a refused submission must
+  // not start the flow, whose callback would otherwise mint the offline grant
+  // (an orphaned Keycloak session) before discovering the refusal.
+  const endpoint = serverEndpointRegistry.findOrgScoped("/run");
+  if (endpoint?.contribution.userMgmtAction) {
+    try {
+      await consultUserMgmtGate(
+        toIdentity(user, requestOrganization),
+        endpoint.contribution.userMgmtAction,
+      );
+    } catch (err) {
+      const message =
+        err instanceof Response
+          ? await err
+              .clone()
+              .json()
+              .then((body: { error?: unknown }) =>
+                typeof body?.error === "string" ? body.error : undefined,
+              )
+              .catch(() => undefined)
+          : err instanceof Error
+            ? err.message
+            : undefined;
+      console.warn(`${label} Initiation refused by the gate: ${message ?? "gate deny"}`);
+      return Response.json({ error: message ?? "Job submission denied by gate." }, { status: 402 });
+    }
   }
 
   const codeVerifier = generateCodeVerifier();

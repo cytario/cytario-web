@@ -35,12 +35,33 @@ async function refusalMessage(err: unknown): Promise<string | undefined> {
   return err instanceof Error && err.message ? err.message : undefined;
 }
 
+/** The upgrade CTA a gate refusal carries, as redirect query params. */
+async function resolveParams(
+  err: unknown,
+): Promise<{ resolveUrl?: string; resolveLabel?: string }> {
+  if (!(err instanceof Response)) return {};
+  try {
+    const body = (await err.clone().json()) as { resolveUrl?: unknown; resolveLabel?: unknown };
+    return {
+      ...(typeof body.resolveUrl === "string" ? { resolveUrl: body.resolveUrl } : {}),
+      ...(typeof body.resolveLabel === "string" ? { resolveLabel: body.resolveLabel } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * A refused submission records no job, so nothing would ever collect this
  * batch's credentials through the ledger sweep — drop them, then send the
  * reader back to the jobs view.
  */
-function submissionFailed(jobsPath: string, batchId: string, message?: string): Promise<Response> {
+function submissionFailed(
+  jobsPath: string,
+  batchId: string,
+  message?: string,
+  resolve?: { resolveUrl?: string; resolveLabel?: string },
+): Promise<Response> {
   return collectCredentialsIfBatchEmpty(batchId)
     .catch((cleanupErr: unknown) => {
       console.warn(
@@ -52,6 +73,8 @@ function submissionFailed(jobsPath: string, batchId: string, message?: string): 
     .then(() => {
       const params = new URLSearchParams({ error: "submit_failed" });
       if (message) params.set("message", message);
+      if (resolve?.resolveUrl) params.set("resolveUrl", resolve.resolveUrl);
+      if (resolve?.resolveLabel) params.set("resolveLabel", resolve.resolveLabel);
       return redirect(`${jobsPath}?${params.toString()}`);
     });
 }
@@ -100,15 +123,6 @@ export const loader = async (args: LoaderFunctionArgs) => {
 
   const redirectUri = `${url.origin}/api/job-grant/callback`;
 
-  let grant;
-  try {
-    grant = await exchangeAuthCodeForJobGrant(code, redirectUri, pending.codeVerifier);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "exchange failed";
-    console.error(`${label} Auth code exchange failed:`, message);
-    return redirect(jobsPath("?error=grant_failed"));
-  }
-
   // authMiddleware (in the middleware array) has already refreshed the
   // session tokens and populated authContext — read from there instead of
   // calling getSession again.
@@ -125,6 +139,33 @@ export const loader = async (args: LoaderFunctionArgs) => {
   const userProfile =
     profileFromTokenClaims(decodeJwtClaims(authTokens.accessToken)) ?? sessionUser;
   const identity = toIdentity(userProfile, organization);
+
+  // Consult the seat gate BEFORE the exchange: a refused attempt must not
+  // mint the offline grant — each one leaves an orphaned Keycloak session
+  // behind. The endpoint lookup runs early for the same reason.
+  const endpoint = serverEndpointRegistry.findOrgScoped(pending.pluginPath);
+  if (!endpoint || !endpoint.contribution.action) {
+    console.error(`${label} Plugin endpoint ${pending.pluginPath} not found or has no action`);
+    return redirect(jobsPath("?error=grant_failed"));
+  }
+  if (endpoint.contribution.userMgmtAction) {
+    try {
+      await consultUserMgmtGate(identity, endpoint.contribution.userMgmtAction);
+    } catch (err) {
+      const message = await refusalMessage(err);
+      console.error(`${label} Job submission refused by the gate:`, message ?? "gate deny");
+      return submissionFailed(jobsPath(), pending.batchId, message, await resolveParams(err));
+    }
+  }
+
+  let grant;
+  try {
+    grant = await exchangeAuthCodeForJobGrant(code, redirectUri, pending.codeVerifier);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "exchange failed";
+    console.error(`${label} Auth code exchange failed:`, message);
+    return redirect(jobsPath("?error=grant_failed"));
+  }
 
   // The batch's OAuth material is written here — the one point where the
   // refresh token exists — and never reaches the plugin or a container.
@@ -160,18 +201,6 @@ export const loader = async (args: LoaderFunctionArgs) => {
 
   return withHostRequestContext(requestData, async () => {
     try {
-      const endpoint = serverEndpointRegistry.findOrgScoped(pending.pluginPath);
-
-      if (!endpoint || !endpoint.contribution.action) {
-        throw new Error(`Plugin endpoint ${pending.pluginPath} not found or has no action`);
-      }
-
-      // The callback bypasses the plugin dispatch's own gate consult, so the
-      // seat gate runs here.
-      if (endpoint.contribution.userMgmtAction) {
-        await consultUserMgmtGate(identity, endpoint.contribution.userMgmtAction);
-      }
-
       const rebuiltRequest = new Request(new URL(pending.pluginPath, request.url).toString(), {
         method: "POST",
         headers: {
@@ -182,7 +211,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
         body: pending.requestBody,
       });
 
-      const submission = await endpoint.contribution.action({
+      const submission = await endpoint.contribution.action!({
         request: rebuiltRequest,
         params: {},
         identity,
@@ -197,7 +226,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
     } catch (err) {
       const message = await refusalMessage(err);
       console.error(`${label} Job submission failed:`, message ?? "submission failed");
-      return submissionFailed(jobsPath(), pending.batchId, message);
+      return submissionFailed(jobsPath(), pending.batchId, message, await resolveParams(err));
     }
   });
 };
