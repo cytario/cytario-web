@@ -20,6 +20,7 @@ export const lockedConnectionRedirect = async (
   session.set("notification", {
     status: "warning",
     message: locked.message ?? DEFAULT_LOCKED_MESSAGE,
+    dismissedAt: Date.now(),
     ...(locked.resolveUrl
       ? { action: { href: locked.resolveUrl, label: locked.resolveLabel ?? "Upgrade plan" } }
       : {}),

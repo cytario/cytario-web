@@ -288,8 +288,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
 export function SessionNotification({ notification }: { notification?: NotificationInput }) {
   const { toast } = useToast();
   const action = notification?.action;
+  // The flash session is unset on read, so a later navigation can deliver the
+  // same notice again; the dismissal identity carries a timestamp so an
+  // identical notice rendered later is not swallowed by the earlier dismissal.
   const notificationKey = notification
-    ? `${notification.status ?? "info"}:${notification.message}:${action?.href ?? ""}`
+    ? `${notification.status ?? "info"}:${notification.message}:${action?.href ?? ""}:${
+        notification.dismissedAt ?? ""
+      }`
     : "";
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
 

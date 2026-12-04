@@ -73,4 +73,20 @@ describe("session notification flash", () => {
     );
     expect(screen.getByText("Second notice.")).toBeInTheDocument();
   });
+
+  test("an identical notice re-raises after its earlier self was dismissed", async () => {
+    const user = (await import("@testing-library/user-event")).default.setup();
+    const notification = {
+      status: "warning" as const,
+      message: "Upgrade plan to browse private data.",
+      action: { href: "https://admin.cytar.io/billing?org=org1", label: "Upgrade plan" },
+    };
+    const { rerender } = render(<SessionNotification notification={notification} />);
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(notification.message)).not.toBeInTheDocument();
+
+    // The same notice, raised again later — a fresh dismissal identity.
+    rerender(<SessionNotification notification={{ ...notification, dismissedAt: 2 }} />);
+    expect(screen.getByText(notification.message)).toBeInTheDocument();
+  });
 });

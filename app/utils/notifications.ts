@@ -13,6 +13,12 @@ export interface NotificationInput {
   status?: NotificationType;
   duration?: number;
   action?: NotificationAction;
+  /**
+   * When the notice was raised. Part of a banner's dismissal identity: the
+   * session flash is consumed on read, so an identical notice delivered later
+   * must render again rather than matching an earlier dismissal.
+   */
+  dismissedAt?: number;
 }
 
 /** Map backend notification status (which includes "warning") to ToastVariant. */
