@@ -42,6 +42,8 @@ describe("getWellKnownEndpoints", () => {
 
       expect(mockFetch).toHaveBeenCalledWith(
         "https://auth.example.com/realms/test/.well-known/openid-configuration",
+        // A hung identity service must not hold the fetch open.
+        { signal: expect.any(AbortSignal) },
       );
     });
 

@@ -1,7 +1,14 @@
 import { type RouteConfig, layout, prefix, route } from "@react-router/dev/routes";
 
-/** OIDC authentication flow — server-side redirects, no rendered UI, no layout needed. */
+/**
+ * Unauthenticated platform surface — auth flow routes plus the machine-
+ * readable identity discovery document; no rendered UI, no layout needed.
+ */
 const authRoutes = [
+  {
+    path: "/.well-known/openid-configuration",
+    file: "routes/wellKnown.route.ts",
+  },
   {
     path: "/login",
     file: "routes/auth/login.route.tsx",
