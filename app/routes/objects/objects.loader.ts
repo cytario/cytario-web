@@ -4,6 +4,8 @@ import { type LoaderFunctionArgs } from "react-router";
 import { ConnectionConfig } from "~/.generated/client";
 import { authContext } from "~/.server/auth/authMiddleware";
 import type { ClientConnectionProvider } from "~/.server/auth/getSessionCredentials";
+import { lockedConnectionRedirect } from "~/.server/auth/lockedConnectionRedirect";
+import { sessionContext } from "~/.server/auth/sessionMiddleware";
 import { TreeNode } from "~/components/DirectoryView/buildDirectoryTree";
 import { getConnection } from "~/routes/connections/connections.server";
 import { isLeafDirectoryPath } from "~/utils/leafDirectory";
@@ -49,10 +51,22 @@ export const loader = async ({ params, context }: LoaderFunctionArgs) => {
     credentials: connectionsCredentials,
     credentialErrors,
     connectionProviders,
+    lockedConnections,
   } = context.get(authContext);
   const { id: connectionId } = params;
 
   if (!connectionId) throw new Error("Connection id is required");
+
+  // The gate already refused this request upstream; the guard keeps a
+  // credential out of the payload even if that ordering ever changes. A lock
+  // discovered mid-session (the listing probe, a revalidation) lands here —
+  // a 402 would render the error boundary, so send the reader back to the
+  // listing with the notice instead, as the gate's own redirect does. A .data
+  // read follows the same redirect: React Router honors it client-side too.
+  const locked = lockedConnections.find((candidate) => candidate.id === connectionId);
+  if (locked) {
+    throw await lockedConnectionRedirect(context.get(sessionContext), requestOrganization, locked);
+  }
 
   const connectionConfig = await getConnection(user, requestOrganization, connectionId);
   if (!connectionConfig) {
