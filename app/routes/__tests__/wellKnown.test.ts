@@ -63,7 +63,10 @@ describe("wellKnown loader (OIDC discovery on the app origin)", () => {
       } as LoaderFunctionArgs),
     ).rejects.toSatisfy((thrown: unknown) => {
       expect(thrown).toBeInstanceOf(Response);
-      expect((thrown as Response).status).toBe(502);
+      const response = thrown as Response;
+      expect(response.status).toBe(502);
+      // The failure state must not be cached by any intermediary either.
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
       return true;
     });
 

@@ -13,7 +13,6 @@ const label = createLabel("discovery", "blue");
  * browser-session auth middleware never gates it.
  */
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  console.info(`${label} ${request.method} ${new URL(request.url).pathname}`);
   try {
     const document = await getWellKnownEndpoints();
     return new Response(JSON.stringify(document), {
@@ -26,9 +25,15 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       },
     });
   } catch (error) {
-    console.error(`${label} Failed to fetch discovery document:`, error);
+    // The identity service's failure state must not be cached by any
+    // intermediary either — it clears before the realm recovers.
+    console.error(
+      `${label} Failed to serve discovery document for ${new URL(request.url).pathname}:`,
+      error,
+    );
     throw new Response("Unable to connect to authentication service. Please try again later.", {
       status: 502,
+      headers: { "Cache-Control": "no-store" },
     });
   }
 };

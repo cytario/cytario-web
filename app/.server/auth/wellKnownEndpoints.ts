@@ -4,6 +4,10 @@ const { baseUrl } = cytarioConfig.auth;
 
 const CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 
+// A hung identity service must not hold the request (and its connection)
+// open — the discovery fetch backs /login and the CLI-facing route alike.
+const FETCH_TIMEOUT_MS = 5_000;
+
 interface WellKnownEndpoints {
   authorization_endpoint: string;
   token_endpoint: string;
@@ -20,7 +24,7 @@ let cacheExpiresAt = 0;
 const fetchWellKnownEndpoints = async (): Promise<WellKnownEndpoints> => {
   const endpointUrl = `${baseUrl}/.well-known/openid-configuration`;
   try {
-    const res = await fetch(endpointUrl);
+    const res = await fetch(endpointUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) {
       const errorText = await res.text();
       throw new Error(
