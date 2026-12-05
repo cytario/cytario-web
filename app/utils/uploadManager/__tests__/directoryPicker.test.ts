@@ -34,6 +34,11 @@ describe("isJunkPath", () => {
     expect(isJunkPath("folder/scratch.TMP")).toBe(true);
   });
 
+  test("filters paths through leaf-directory bundle names", () => {
+    expect(isJunkPath("scan.vsi/slide.dat")).toBe(true);
+    expect(isJunkPath("folder/scan.mrxs/tile.bin")).toBe(true);
+  });
+
   test("keeps real payloads", () => {
     expect(isJunkPath("slide.svs")).toBe(false);
     expect(isJunkPath("folder/slide.ome.tiff")).toBe(false);
