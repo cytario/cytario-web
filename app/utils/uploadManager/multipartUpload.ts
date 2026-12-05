@@ -14,10 +14,15 @@ export interface UploadedPart {
   PartNumber: number;
 }
 
+interface ResumedPart {
+  partNumber: number;
+  etag: string;
+}
+
 interface BeginUploadResponse {
   upload_id: string;
   urls: string[];
-  uploaded_parts?: number[];
+  uploaded_parts?: ResumedPart[];
   resumable?: boolean;
 }
 
@@ -129,7 +134,8 @@ const isAborted = (error: unknown): boolean =>
  * Upload one file browser-direct: begin (or resume) the server-planned
  * multipart session, PUT each part through the shared semaphore with
  * per-part retry, re-begin on presigned-URL expiry (the resume response
- * carries fresh URLs plus the already-uploaded part numbers), then complete.
+ * carries fresh URLs plus the already-uploaded parts with their ETags),
+ * then complete with an ETag for every part number in the plan.
  */
 export async function uploadFile(
   entryId: string,
@@ -154,19 +160,27 @@ export async function uploadFile(
     for (let rebegins = 0; rebegins <= MAX_REBEGINS; rebegins += 1) {
       const beginResponse = await beginUpload(apiBase, beginArgs, signal);
       uploadId = beginResponse.upload_id;
-      const uploadedFromServer = new Set(beginResponse.uploaded_parts ?? []);
+      const resumedEtags = new Map<number, string>(
+        (beginResponse.uploaded_parts ?? []).map((part) => [part.partNumber, part.etag]),
+      );
 
       parts = [];
+      const etagsByPartNumber = new Map<number, string>();
       let partUploadFailed: unknown;
       let partUploadFailedSet = false;
 
       await Promise.all(
         beginResponse.urls.map(async (url, index) => {
           const partNumber = index + 1;
-          if (uploadedFromServer.has(partNumber)) return;
           const start = (partNumber - 1) * PART_SIZE_BYTES;
           const end = Math.min(start + PART_SIZE_BYTES, file.size);
           if (start >= file.size) return;
+
+          const resumedEtag = resumedEtags.get(partNumber);
+          if (resumedEtag !== undefined) {
+            etagsByPartNumber.set(partNumber, resumedEtag);
+            return;
+          }
 
           try {
             const etag = await uploadSemaphore.withPermit(() =>
@@ -180,7 +194,7 @@ export async function uploadFile(
                 { signal },
               ),
             );
-            parts.push({ ETag: etag, PartNumber: partNumber });
+            etagsByPartNumber.set(partNumber, etag);
           } catch (error) {
             if (!partUploadFailedSet) {
               partUploadFailedSet = true;
@@ -191,7 +205,9 @@ export async function uploadFile(
       );
 
       if (!partUploadFailedSet) {
-        parts.sort((left, right) => left.PartNumber - right.PartNumber);
+        parts = [...etagsByPartNumber.entries()]
+          .map(([partNumber, etag]) => ({ ETag: etag, PartNumber: partNumber }))
+          .sort((left, right) => left.PartNumber - right.PartNumber);
         break;
       }
 

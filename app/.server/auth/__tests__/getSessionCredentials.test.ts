@@ -36,6 +36,7 @@ vi.mock("~/utils/s3Provider", () => ({
         s3Endpoint: isAwsS3 ? "https://s3.us-east-1.amazonaws.com" : endpoint,
         honorsInlineSessionPolicy: isAwsS3 || providerType === "rustfs",
         sendsRoleArn: providerType !== "rustfs",
+        supportsBrowserMultipartUpload: providerType === "aws" || providerType === "rustfs",
       };
     },
   ),
@@ -309,6 +310,54 @@ describe("getAllSessionCredentials", () => {
       isPublic: true,
       region: "us-west-2",
     });
+  });
+
+  test("the provider projection carries browserUploadSupported from the provider type", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(
+      mock.providerCatalog({
+        providerConnections: [
+          mock.providerConnection({ id: "pc-aws", providerType: "aws" }),
+          mock.providerConnection({
+            id: "pc-legacy",
+            providerType: "aws",
+            endpoint: "https://minio.internal:9000",
+          }),
+        ],
+      }),
+    );
+
+    const result = await getAllSessionCredentials(
+      mockSessionData,
+      [
+        mock.connectionConfig({ id: "aws-conn", name: "aws-conn", providerConnectionId: "pc-aws" }),
+        mock.connectionConfig({
+          id: "legacy-conn",
+          name: "legacy-conn",
+          providerConnectionId: "pc-legacy",
+        }),
+      ],
+      SESSION_ID,
+      "org1",
+    );
+
+    expect(result.providers["aws-conn"]?.browserUploadSupported).toBe(true);
+    // A typed aws provider keeps browser upload even on a foreign endpoint.
+    expect(result.providers["legacy-conn"]?.browserUploadSupported).toBe(true);
+  });
+
+  test("a connection whose provider cannot be resolved ships no provider entry", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(
+      mock.providerCatalog({ providerConnections: [] }),
+    );
+
+    const result = await getAllSessionCredentials(
+      mockSessionData,
+      [mock.connectionConfig({ id: "stale-conn", name: "stale-conn" })],
+      SESSION_ID,
+      "org1",
+    );
+
+    expect(result.providers["stale-conn"]).toBeUndefined();
   });
 
   test("fetches credentials for connections with expired credentials", async () => {

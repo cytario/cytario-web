@@ -53,6 +53,7 @@ function authContextData(): AuthContextData {
         allowsSharing: true,
         accessLevel: "read-write",
         isPublic: false,
+        browserUploadSupported: true,
       },
     },
   } as unknown as AuthContextData;
@@ -125,6 +126,7 @@ describe("resolveUploadS3Access", () => {
       allowsSharing: false,
       accessLevel: "read-write",
       isPublic: false,
+      browserUploadSupported: true,
     };
     const access = resolveUploadS3Access(data, "conn-1", "mock-bucket");
     if ("credentialError" in access) throw new Error("unexpected credential error");

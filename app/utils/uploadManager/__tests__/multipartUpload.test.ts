@@ -74,7 +74,11 @@ describe("uploadFile", () => {
     vi.unstubAllGlobals();
   });
 
-  const beginResponse = (uploadId: string, partCount: number, uploaded?: number[]) =>
+  const beginResponse = (
+    uploadId: string,
+    partCount: number,
+    uploaded?: { partNumber: number; etag: string }[],
+  ) =>
     new Response(
       JSON.stringify({
         upload_id: uploadId,
@@ -157,10 +161,15 @@ describe("uploadFile", () => {
     expect(sizes).toEqual([PART / 4]);
   });
 
-  test("resume skips server-reported uploaded parts", async () => {
+  test("resume skips server-reported uploaded parts but keeps their ETags", async () => {
     fetchMock.mockImplementation((url: string) => {
       if (String(url).endsWith("/storage/uploads")) {
-        return Promise.resolve(beginResponse("upload-1", 3, [1, 2]));
+        return Promise.resolve(
+          beginResponse("upload-1", 3, [
+            { partNumber: 1, etag: "etag-1" },
+            { partNumber: 2, etag: "etag-2" },
+          ]),
+        );
       }
       return Promise.resolve(completeResponse());
     });
@@ -176,9 +185,17 @@ describe("uploadFile", () => {
 
     expect(putPart).toHaveBeenCalledTimes(1);
     expect(statusOf("u1")).toBe("completed");
+    const completeBody = JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body)) as {
+      parts: { ETag: string; PartNumber: number }[];
+    };
+    expect(completeBody.parts).toEqual([
+      { ETag: "etag-1", PartNumber: 1 },
+      { ETag: "etag-2", PartNumber: 2 },
+      { ETag: "etag-3", PartNumber: 3 },
+    ]);
   });
 
-  test("URL expiry mid-transfer re-begins and skips the expired parts", async () => {
+  test("URL expiry mid-transfer re-begins and completes every planned part", async () => {
     let beginCalls = 0;
     fetchMock.mockImplementation((url: string) => {
       if (String(url).endsWith("/storage/uploads")) {
@@ -186,7 +203,7 @@ describe("uploadFile", () => {
         if (beginCalls === 1) {
           return Promise.resolve(beginResponse("upload-1", 2));
         }
-        return Promise.resolve(beginResponse("upload-1", 2, [1]));
+        return Promise.resolve(beginResponse("upload-1", 2, [{ partNumber: 1, etag: "etag-1" }]));
       }
       return Promise.resolve(completeResponse());
     });
@@ -195,12 +212,12 @@ describe("uploadFile", () => {
     seedUpload(
       "u1",
       PART * 2,
-      fakeTransport(() => {
+      fakeTransport((url) => {
         if (!expiredOnce) {
           expiredOnce = true;
           return Promise.reject(expiredError());
         }
-        return Promise.resolve("etag-2");
+        return Promise.resolve(`etag-${url.slice(-1)}`);
       }),
     );
 
@@ -209,9 +226,40 @@ describe("uploadFile", () => {
     expect(beginCalls).toBe(2);
     expect(statusOf("u1")).toBe("completed");
     const completeBody = JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body)) as {
-      parts: { PartNumber: number }[];
+      parts: { ETag: string; PartNumber: number }[];
     };
-    expect(completeBody.parts).toEqual([{ ETag: "etag-2", PartNumber: 2 }]);
+    expect(completeBody.parts).toEqual([
+      { ETag: "etag-1", PartNumber: 1 },
+      { ETag: "etag-2", PartNumber: 2 },
+    ]);
+  });
+
+  test("resume with one uploaded part plus this session's PUT completes both", async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).endsWith("/storage/uploads")) {
+        return Promise.resolve(beginResponse("upload-1", 2, [{ partNumber: 1, etag: "etag-1" }]));
+      }
+      return Promise.resolve(completeResponse());
+    });
+
+    const putPart = vi.fn(async () => "etag-2");
+    seedUpload(
+      "u1",
+      PART * 2,
+      fakeTransport(() => putPart()),
+    );
+
+    await uploadFile("u1", API_BASE, "conn-1");
+
+    expect(putPart).toHaveBeenCalledTimes(1);
+    expect(statusOf("u1")).toBe("completed");
+    const completeBody = JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body)) as {
+      parts: { ETag: string; PartNumber: number }[];
+    };
+    expect(completeBody.parts).toEqual([
+      { ETag: "etag-1", PartNumber: 1 },
+      { ETag: "etag-2", PartNumber: 2 },
+    ]);
   });
 
   test("non-retryable part failure after attempts marks the file failed", async () => {
