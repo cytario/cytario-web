@@ -1,3 +1,4 @@
+import { isTransientStatus, withRetry } from "./retry";
 import { getAdminToken } from "./serviceAccountToken";
 import { cytarioConfig } from "~/config";
 
@@ -34,18 +35,30 @@ async function adminRequest(
   path: string,
   init: { body?: BodyInit; contentType?: string } = {},
 ): Promise<Response> {
-  const accessToken = await getAdminToken();
+  const send = async () => {
+    const accessToken = await getAdminToken();
+    const response = await fetch(`${adminApiBaseUrl}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        ...(init.contentType ? { "Content-Type": init.contentType } : {}),
+      },
+      body: init.body,
+    });
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${accessToken}`,
+    if (!response.ok && isTransientStatus(response.status)) {
+      // Thrown so withRetry can decide whether this attempt deserves another.
+      throw new KeycloakAdminError(
+        response.status,
+        `Keycloak Admin API ${method} ${path} failed: ${response.status} ${response.statusText}`,
+      );
+    }
+    return response;
   };
-  if (init.contentType) headers["Content-Type"] = init.contentType;
 
-  const response = await fetch(`${adminApiBaseUrl}${path}`, {
-    method,
-    headers,
-    body: init.body,
-  });
+  // Only idempotent GETs are retried automatically — a mutating call may
+  // have taken effect before the failure, so its retry belongs to the caller.
+  const response = method === "GET" ? await withRetry(send) : await send();
 
   if (!response.ok) {
     throw new KeycloakAdminError(
