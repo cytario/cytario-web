@@ -25,12 +25,15 @@ const FORM_CONTENT_TYPES = ["application/x-www-form-urlencoded", "multipart/form
 /**
  * The catalog is advisory: an unavailable catalog leaves the fact unknown
  * rather than failing the request — the plugin decides what unknown means.
+ * Without a token the fact stays unknown too — the portal's membership check
+ * cannot be skipped for a user-path caller.
  */
 async function providerIsPublic(
   organization: string,
   providerConnectionId: string,
   accessToken: string | undefined,
 ): Promise<boolean | undefined> {
+  if (!accessToken) return undefined;
   try {
     const catalog = await getProviderCatalog(organization, accessToken);
     return findProviderConnection(catalog, providerConnectionId)?.isPublic;

@@ -13,6 +13,14 @@ vi.mock("~/.server/pluginGates", () => ({
   hasGates: hasGatesMock,
 }));
 
+vi.mock("~/.server/auth/orgTokenExchange", () => ({
+  exchangePortalAccessToken: vi.fn().mockResolvedValue("narrow-portal-token"),
+}));
+
+vi.mock("~/config", () => ({
+  cytarioConfig: { providers: { source: "portal" } },
+}));
+
 vi.mock("~/.server/providers/providerCatalog.server", async () => {
   const actual = await vi.importActual<typeof import("~/.server/providers/providerCatalog.server")>(
     "~/.server/providers/providerCatalog.server",
@@ -151,6 +159,22 @@ describe("resolveGateResource", () => {
 
     expect(facts).toEqual({ connectionId: "conn-1", isPublic: undefined });
     warn.mockRestore();
+  });
+
+  test("a failed token exchange leaves publicness unknown and never consults the catalog", async () => {
+    const { exchangePortalAccessToken } = await import("~/.server/auth/orgTokenExchange");
+    vi.mocked(exchangePortalAccessToken).mockRejectedValueOnce(new Error("exchange refused"));
+
+    const facts = await resolveGateResource({
+      ...base,
+      request: request("http://localhost/org1/conn-1"),
+      url: new URL("http://localhost/org1/conn-1"),
+    });
+
+    // Without the narrow token the portal would skip its membership check, so
+    // the fact stays unknown instead of degrading to the service lookup.
+    expect(facts).toEqual({ connectionId: "conn-1", isPublic: undefined });
+    expect(getProviderCatalog).not.toHaveBeenCalled();
   });
 
   test("the org root and org-scoped routes that are not connections resolve nothing", async () => {

@@ -82,17 +82,14 @@ export const providerCatalogCache = createCatalogCache<ProviderCatalog>(
 
 export async function getProviderCatalog(
   organization: string,
-  accessToken?: string,
+  accessToken: string,
 ): Promise<ProviderCatalog> {
   return providerCatalogCache.get(organization, accessToken);
 }
 
-/**
- * Service-authenticated lookup: the portal resolves the org by alias from its
- * database, trusting the connections-API secret — no user bearer involved, so
- * it also works for callers holding no user token (the credential broker, the
- * service-create channel).
- */
+/** Service-authenticated lookup: the portal resolves the org by alias from
+ * its database, trusting the connections-API secret — no user bearer, so it
+ * also serves callers holding no user token. */
 export async function getProviderCatalogForService(organization: string): Promise<ProviderCatalog> {
   return providerCatalogCache.get(organization);
 }

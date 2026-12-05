@@ -218,7 +218,9 @@ export const getAllSessionCredentials = async (
   // The request org's slice — reads and writes stay inside it.
   const storedCredentials = orgCredentials(sessionData.credentials, organization);
 
-  // The portal's exchange rejects the multi-membership session token.
+  // The portal's exchange rejects the multi-membership session token; without
+  // the narrow token the portal would skip the membership check, so both
+  // lookups fail closed on it instead.
   const portalAccessToken = await (async () => {
     if (!organization || cytarioConfig.providers.source !== "portal") return undefined;
     try {
@@ -228,18 +230,16 @@ export const getAllSessionCredentials = async (
         sessionData.authTokens.accessToken,
       );
     } catch (error) {
-      console.warn(
-        `${label} Portal token exchange failed, catalog lookups will fail closed:`,
-        error,
-      );
+      console.warn(`${label} Portal token exchange failed, credentials fail closed:`, error);
       return undefined;
     }
   })();
+  const portalCatalogToken = portalAccessToken ?? "";
 
   let catalog: ProviderCatalog | undefined;
   let catalogError: string | undefined;
   try {
-    catalog = await getProviderCatalog(organization, portalAccessToken);
+    catalog = await getProviderCatalog(organization, portalCatalogToken);
   } catch (error) {
     catalogError =
       error instanceof Error
@@ -253,7 +253,7 @@ export const getAllSessionCredentials = async (
   // bucket's region. Portal builds only; unavailability degrades to the
   // connection region.
   let bucketCatalog: Awaited<ReturnType<typeof getBucketCatalog>> | undefined;
-  if (cytarioConfig.providers.source === "portal" && portalAccessToken) {
+  if (portalAccessToken) {
     try {
       bucketCatalog = await getBucketCatalog(organization, portalAccessToken);
     } catch {

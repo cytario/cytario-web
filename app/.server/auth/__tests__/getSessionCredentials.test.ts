@@ -5,7 +5,7 @@ import {
   isValidCredentials,
   sanitizeRoleSessionName,
 } from "../getSessionCredentials";
-import { exchangeOrgIdToken } from "../orgTokenExchange";
+import { exchangeOrgIdToken, exchangePortalAccessToken } from "../orgTokenExchange";
 import { buildSessionPolicy } from "../sessionPolicy";
 import type { SessionData } from "../sessionStorage";
 import { getBucketCatalog } from "~/.server/providers/bucketCatalog.server";
@@ -15,6 +15,7 @@ import type { AccessLevel, ProviderConnection } from "~/utils/providerCatalog.sc
 
 vi.mock("../orgTokenExchange", () => ({
   exchangeOrgIdToken: vi.fn(),
+  exchangePortalAccessToken: vi.fn(),
 }));
 
 vi.mock("@aws-sdk/client-sts", () => ({
@@ -188,6 +189,7 @@ describe("getAllSessionCredentials", () => {
     });
 
     vi.mocked(exchangeOrgIdToken).mockResolvedValue(NARROW_TOKEN);
+    vi.mocked(exchangePortalAccessToken).mockResolvedValue("narrow-portal-token");
 
     vi.mocked(getProviderCatalog).mockResolvedValue(catalogFor());
   });
@@ -688,6 +690,35 @@ describe("getAllSessionCredentials", () => {
     expect(result.errors["conn-a"]).toMatch(/unavailable/i);
     expect(result.errors["conn-b"]).toMatch(/unavailable/i);
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  test("a failed portal-token exchange fails every connection closed (no catalog, no mint)", async () => {
+    vi.mocked(exchangePortalAccessToken).mockRejectedValueOnce(
+      new Error("Organization token exchange rejected: 400 Bad Request"),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(getProviderCatalog).mockRejectedValue(
+      new Error("The connection to the admin portal is unavailable right now."),
+    );
+
+    try {
+      const result = await getAllSessionCredentials(
+        mockSessionData,
+        [mock.connectionConfig({ id: "conn-a", name: "conn-a" })],
+        SESSION_ID,
+        "org1",
+      );
+
+      // Without the narrow token the portal would skip its membership check, so
+      // the catalog call carries the empty token (user mode, refused) and the
+      // mint never starts.
+      expect(getProviderCatalog).toHaveBeenCalledWith("org1", "");
+      expect(getBucketCatalog).not.toHaveBeenCalled();
+      expect(result.errors["conn-a"]).toMatch(/unavailable/i);
+      expect(mockSend).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("a failed catalog lookup must not crash the process when the exchange also rejects", async () => {
