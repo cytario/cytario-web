@@ -1,4 +1,3 @@
-import { HttpStatusError, withRetry } from "./retry";
 import { cytarioConfig } from "~/config";
 
 interface CachedToken {
@@ -71,39 +70,29 @@ async function getServiceAccountToken(creds: ServiceAccountCreds): Promise<strin
 async function refreshToken(creds: ServiceAccountCreds): Promise<string> {
   const tokenUrl = `${cytarioConfig.auth.baseUrl}/protocol/openid-connect/token`;
 
-  const requestToken = async () => {
-    const response = await fetch(tokenUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "client_credentials",
-        client_id: creds.clientId,
-        client_secret: creds.clientSecret,
-      }),
-    });
+  const response = await fetch(tokenUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+    }),
+  });
 
-    if (!response.ok) {
-      throw new HttpStatusError(
-        response.status,
-        `Failed to obtain ${creds.cacheKey} service account token: ${response.status} ${response.statusText}`,
-      );
-    }
-
-    const data = (await response.json()) as { access_token: string; expires_in: number };
-    cache.set(creds.cacheKey, {
-      token: data.access_token,
-      expiresAt: Date.now() + data.expires_in * 1000,
-    });
-
-    return data.access_token;
-  };
-
-  // The client_credentials grant is idempotent, so a transient failure
-  // (rate limit, 5xx) is retried before the callers see it.
-  try {
-    return await withRetry(requestToken);
-  } catch (error) {
+  if (!response.ok) {
     cache.delete(creds.cacheKey);
-    throw error;
+    throw new Error(
+      `Failed to obtain ${creds.cacheKey} service account token: ${response.status} ${response.statusText}`,
+    );
   }
+
+  const data = await response.json();
+  const token: string = data.access_token;
+  cache.set(creds.cacheKey, {
+    token,
+    expiresAt: Date.now() + data.expires_in * 1000,
+  });
+
+  return token;
 }
