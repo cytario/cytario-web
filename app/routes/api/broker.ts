@@ -10,9 +10,15 @@ import {
   parseS3Uri,
   type S3Target,
 } from "~/.server/auth/sessionPolicy";
+import { entitlementRefusal } from "~/.server/connections/connectionEntitlement.server";
+import { prisma } from "~/.server/db/prisma";
 import { withHostRequestContext } from "~/.server/hostRequestContext";
 import { jsonError } from "~/.server/httpResponse";
 import { createLabel } from "~/.server/logging";
+import {
+  getProviderCatalogForService,
+  resolveConnectionProviderWithGrants,
+} from "~/.server/providers/providerCatalog.server";
 import { assumeRoleWithWebIdentity, sanitizeRoleSessionName } from "~/.server/stsSession";
 
 /**
@@ -92,6 +98,31 @@ export async function action(args: ActionFunctionArgs): Promise<Response> {
       if (!entry.batchId) {
         console.warn(`${label} 403: job ${entry.jobId} has no batch to mint for`);
         return jsonError(403, "This job predates batch credential recording; re-submit it.");
+      }
+
+      // The row pins the role ARN from submission time, so a provider the
+      // org's plan has since stopped covering must be re-refused here.
+      const connection = await prisma.connectionConfig.findFirst({
+        where: { id: entry.connectionId, organization: entry.organization },
+        include: { grants: true },
+      });
+      if (connection) {
+        // Service-auth lookup: the broker runs outside any user session, so a
+        // token-bearing portal request here would always 401.
+        const catalog = await getProviderCatalogForService(entry.organization);
+        const provider = resolveConnectionProviderWithGrants(catalog, connection);
+        if (!provider) {
+          console.warn(
+            `503: provider connection ${entry.connectionId} no longer resolves for job ${entry.jobId}`,
+          );
+          return jsonError(503, "The job's storage connection is temporarily unavailable.");
+        }
+        if (!provider.isPublic && provider.entitled === false) {
+          console.warn(
+            `402: provider ${entry.connectionId} is not entitled for job ${entry.jobId}`,
+          );
+          return entitlementRefusal(entry.organization);
+        }
       }
 
       let accessToken: string | null;

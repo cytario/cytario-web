@@ -3,6 +3,7 @@ import { type LoaderFunctionArgs } from "react-router";
 import { pickGrantForUser } from "~/.server/auth/getSessionCredentials";
 import { profileFromTokenClaims } from "~/.server/auth/getUserInfo";
 import { verifyCliToken } from "~/.server/auth/verifyCliToken";
+import { lockedConnections } from "~/.server/gateResourceFacts.server";
 import { jsonError } from "~/.server/httpResponse";
 import { getBucketCatalog } from "~/.server/providers/bucketCatalog.server";
 import {
@@ -23,21 +24,22 @@ interface MeConnection {
   prefix: string;
   region: string;
   s3Endpoint: string;
-  stsEndpoint: string;
+  /** Null on a locked row: half of what a client needs to mint for itself. */
+  stsEndpoint: string | null;
+  /** Null on a locked row: assuming the role is exactly the access the lock withholds. */
   roleArn: string | null;
   accessLevel: string | null;
+  /** Listed without browsing: a gate locked it, or its provider is not entitled. */
+  locked: boolean;
 }
-
 /**
  * Read endpoint for the cytario CLI: lists the token user's visible
  * connections across every organization the token carries a membership in,
- * each row tagged with its organization and carrying the resolved grant
- * (role ARN, access level, region, S3/STS endpoints) the workstation's AWS
- * CLI profile needs. Authenticated by a Bearer access token on the CLI
- * client — no browser session, no STS mint. The token is forwarded to the
- * portal catalog lookups, which exchange it (RFC 8693) to resolve each
- * organization. Backward-compatible: the response stays `{ connections }`;
- * rows only gained the `organization` field.
+ * each row carrying the resolved grant (role ARN, access level, region,
+ * S3/STS endpoints) the workstation's AWS CLI profile needs. Authenticated by
+ * a Bearer access token on the CLI client — no browser session, no STS mint.
+ * A locked row is listed but withholds the grant: the role ARN and STS
+ * endpoint are exactly the access the lock refuses.
  */
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const authHeader = request.headers.get("Authorization") ?? "";
@@ -52,7 +54,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   }
 
   const profile = profileFromTokenClaims(payload);
-  // Fail closed on a zero-org token, as before — no org can be resolved.
   if (!profile || Object.keys(profile.organizations).length === 0) {
     return jsonError(401, "The token carries no organization to act in.");
   }
@@ -80,23 +81,38 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
           );
         }
 
+        const resolved = connections.map((connection) => ({
+          connection,
+          provider: resolveConnectionProviderWithGrants(catalog, connection, bucketCatalog),
+        }));
+
+        const lockedIds = new Set(
+          (
+            await lockedConnections(
+              profile,
+              organization,
+              resolved.map(({ connection, provider }) => ({
+                connectionId: connection.id,
+                isPublic: provider?.isPublic,
+              })),
+            )
+          ).map((locked) => locked.id),
+        );
+
         const orgRows = await Promise.all(
-          connections.map(async (connection): Promise<MeConnection | null> => {
-            const resolved = resolveConnectionProviderWithGrants(
-              catalog,
-              connection,
-              bucketCatalog,
-            );
-            if (!resolved) return null;
-            const grant = pickGrantForUser(resolved, profile, organization);
+          resolved.map(async ({ connection, provider }): Promise<MeConnection | null> => {
+            if (!provider) return null;
+            const locked =
+              lockedIds.has(connection.id) || (!provider.isPublic && provider.entitled === false);
+            const grant = pickGrantForUser(provider, profile, organization);
 
             const bucketRow = bucketCatalog?.buckets.find(
               (b) =>
                 b.bucketName === connection.bucketName &&
                 catalog.providerConnections.some((p) => p.id === b.providerConnectionId),
             );
-            const region = bucketRow?.region ?? resolved.region;
-            const providerConfig = getS3ProviderConfig(resolved.endpoint, region);
+            const region = bucketRow?.region ?? provider.region;
+            const providerConfig = getS3ProviderConfig(provider.endpoint, region);
 
             return {
               organization,
@@ -106,9 +122,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
               prefix: connection.prefix ?? "",
               region,
               s3Endpoint: providerConfig.s3Endpoint,
-              stsEndpoint: providerConfig.stsEndpoint,
-              roleArn: grant?.roleArn ?? null,
-              accessLevel: grant?.accessLevel ?? null,
+              stsEndpoint: locked ? null : providerConfig.stsEndpoint,
+              roleArn: locked ? null : (grant?.roleArn ?? null),
+              accessLevel: locked ? null : (grant?.accessLevel ?? null),
+              locked,
             };
           }),
         );

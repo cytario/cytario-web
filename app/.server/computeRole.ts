@@ -7,7 +7,9 @@ import { getProviderCatalog } from "./providers/providerCatalog.server";
 import { mapResourceEnvelope } from "./resourceEnvelope";
 import { assumeRoleWithWebIdentity, sanitizeRoleSessionName } from "./stsSession";
 import type { ComputeRoleSession, SignedFetch } from "@cytario/plugin-api";
+import { cytarioConfig } from "~/config";
 import type { ComputeProvider, ComputeRole, ProviderCatalog } from "~/utils/providerCatalog.schema";
+import { UPGRADE_LABEL, UPGRADE_NOTE, upgradeUrlFor } from "~/utils/upgrade";
 
 function requireRequestData() {
   const data = hostRequestStorage.getStore();
@@ -19,9 +21,22 @@ function requireRequestData() {
   return data;
 }
 
-function resolveComputeRole(
+/** The non-entitled compute refusal, a 402 so the UI renders the upgrade CTA. */
+function computeEntitlementRefusal(organization: string): Response {
+  const resolveUrl = upgradeUrlFor(organization, cytarioConfig.endpoints.portal);
+  return new Response(
+    JSON.stringify({
+      error: UPGRADE_NOTE,
+      ...(resolveUrl ? { resolveUrl, resolveLabel: UPGRADE_LABEL } : {}),
+    }),
+    { status: 402, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+export function resolveComputeRole(
   catalog: ProviderCatalog,
-  providerId?: string,
+  providerId: string | undefined,
+  organization: string,
 ): {
   computeProvider: ComputeProvider;
   computeRole: ComputeRole;
@@ -35,6 +50,16 @@ function resolveComputeRole(
         ? `Compute provider "${providerId}" is not a connected provider of this organization`
         : "No connected compute provider found in the provider catalog",
     );
+  }
+  // A compute provider is layered on a private storage connection, so a
+  // plan that withdrew that connection's entitlement must not mint under it;
+  // a missing backing row is treated the same — fail closed rather than mint
+  // under an unverified plan.
+  const backingConnection = catalog.providerConnections.find(
+    (c) => c.id === computeProvider.providerConnectionId,
+  );
+  if (!backingConnection || backingConnection.entitled === false) {
+    throw computeEntitlementRefusal(organization);
   }
   const computeRole = catalog.computeRoles.find((r) => r.computeProviderId === computeProvider.id);
   if (!computeRole) {
@@ -121,7 +146,7 @@ export async function assumeComputeRole(
     ),
     exchangeOrgIdToken(sessionId, organization, authTokens.accessToken),
   ]);
-  const { computeProvider, computeRole } = resolveComputeRole(catalog, providerId);
+  const { computeProvider, computeRole } = resolveComputeRole(catalog, providerId, organization);
 
   const credentials = await assumeRoleWithWebIdentity({
     roleArn: computeRole.roleArn,

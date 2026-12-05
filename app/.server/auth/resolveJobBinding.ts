@@ -21,6 +21,7 @@ export interface ResolvedJobBinding {
     owner: string;
     inputS3Uris: string[];
     outputS3Uri: string;
+    connectionId: string;
     roleArn: string;
     region: string;
     s3Endpoint: string | null;

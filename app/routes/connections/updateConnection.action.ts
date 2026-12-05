@@ -15,6 +15,7 @@ import type { UserProfile } from "~/.server/auth/getUserInfo";
 import { exchangePortalAccessToken, exchangeOrgIdToken } from "~/.server/auth/orgTokenExchange";
 import { sessionContext } from "~/.server/auth/sessionMiddleware";
 import { sessionStorage } from "~/.server/auth/sessionStorage";
+import { assertProviderEntitled } from "~/.server/connections/connectionEntitlement.server";
 import { prisma } from "~/.server/db/prisma";
 import { getProviderCatalog } from "~/.server/providers/providerCatalog.server";
 import { canCreate, canModify, canSee } from "~/utils/authorization";
@@ -164,6 +165,10 @@ export const updateAction = async ({ request, context }: ActionFunctionArgs) => 
   if (!refs.ok) {
     return { errors: refs.errors, status: "error" as const };
   }
+  // The schema requires providerConnectionId, so the submitted reference is
+  // always the target; the stored one is never substituted, which is what
+  // keeps a private row from claiming a public provider's entitlement.
+  assertProviderEntitled(catalog, refs.providerConnection.id, requestOrganization);
 
   const providerIsPublic = refs.providerConnection.isPublic;
   const publicEndpoint = providerIsPublic ? (validated.publicEndpoint ?? null) : null;
