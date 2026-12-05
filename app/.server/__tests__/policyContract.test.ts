@@ -176,6 +176,28 @@ describe("data-plane session policy", () => {
     expect(statementBySid(policy, "PutOwnSidecars")).toBeUndefined();
   });
 
+  test.each(["read-write", "admin"] as const)(
+    "%s carries the multipart control-plane actions on the prefix ARN",
+    (level) => {
+      const policy = sessionDoc(level, "projects/alpha");
+      const actions = rawActionList(policy);
+      expect(actions).toContain("s3:AbortMultipartUpload");
+      expect(actions).toContain("s3:ListMultipartUploadParts");
+      // Completing an upload is authorized by PutObject; the API operation name
+      // must never appear as an IAM action.
+      expect(actions).not.toContain("s3:CompleteMultipartUpload");
+    },
+  );
+
+  test.each(["read-only", "annotate"] as const)(
+    "%s carries no multipart control-plane action",
+    (level) => {
+      const actions = rawActionList(sessionDoc(level, "projects/alpha"));
+      expect(actions).not.toContain("s3:AbortMultipartUpload");
+      expect(actions).not.toContain("s3:ListMultipartUploadParts");
+    },
+  );
+
   test("kms:Decrypt is present at every level and kms:GenerateDataKey only when writing", () => {
     for (const level of ACCESS_LEVELS) {
       const actions = rawActionList(sessionDoc(level, "projects/alpha"));
