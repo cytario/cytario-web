@@ -1,4 +1,9 @@
-import { CreateMultipartUploadCommand, ListPartsCommand } from "@aws-sdk/client-s3";
+import {
+  CreateMultipartUploadCommand,
+  ListPartsCommand,
+  S3Client,
+  type ListPartsCommandOutput,
+} from "@aws-sdk/client-s3";
 import type { ActionFunctionArgs } from "react-router";
 import { z } from "zod";
 
@@ -25,15 +30,21 @@ export const middleware = [authMiddleware];
 
 const beginUploadSchema = z.object({
   connectionId: z.string().min(1),
-  objectPath: prefixSchema,
+  // Not prefixSchema: an upload always targets one concrete object key.
+  objectPath: prefixSchema.min(1, "objectPath must name an object, not the connection root"),
   contentType: z.string().min(1).max(255),
   size: z.number().int().positive(),
 });
 
+interface UploadedPart {
+  partNumber: number;
+  etag: string;
+}
+
 interface BeginUploadResponse {
   upload_id: string;
   urls: string[];
-  uploaded_parts?: number[];
+  uploaded_parts?: UploadedPart[];
   resumable?: boolean;
 }
 
@@ -106,6 +117,13 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
       orderBy: { createdAt: "desc" },
     });
 
+    if (existing && planUploadParts(size).partCount !== existing.partCount) {
+      return jsonError(
+        409,
+        `An upload with a different size is already pending for "${prefixResolution.urlPath}" — abort it before starting a new one`,
+      );
+    }
+
     let s3UploadId = existing?.s3UploadId ?? null;
     if (!s3UploadId) {
       const created = await access.s3Client.send(
@@ -138,32 +156,27 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
         },
       }));
 
-    const urls: string[] = [];
-    for (let partNumber = 1; partNumber <= row.partCount; partNumber += 1) {
-      urls.push(
-        await presignUploadPartUrl(
+    const urls = await Promise.all(
+      Array.from({ length: row.partCount }, (_, index) =>
+        presignUploadPartUrl(
           access.s3Client,
           connection.bucketName,
           objectKey,
           row.s3UploadId!,
-          partNumber,
+          index + 1,
         ),
-      );
-    }
+      ),
+    );
 
     const body: BeginUploadResponse = { upload_id: row.id, urls };
 
     if (existing) {
-      const listed = await access.s3Client.send(
-        new ListPartsCommand({
-          Bucket: connection.bucketName,
-          Key: objectKey,
-          UploadId: row.s3UploadId!,
-        }),
+      body.uploaded_parts = await listUploadedParts(
+        access.s3Client,
+        connection.bucketName,
+        objectKey,
+        row.s3UploadId!,
       );
-      body.uploaded_parts =
-        listed.Parts?.map((part) => part.PartNumber).filter((n): n is number => n !== undefined) ??
-        [];
       body.resumable = true;
     }
 
@@ -184,3 +197,38 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
     return jsonError(502, "The storage provider rejected the multipart upload begin.");
   }
 };
+
+/**
+ * ListParts caps at 1,000 parts per page; an upload may carry up to 10,000
+ * parts, so the pages follow IsTruncated until the listing is exhausted. The
+ * browser needs each part's ETag to include it in CompleteMultipartUpload —
+ * S3 assembles the object from submitted parts only.
+ */
+async function listUploadedParts(
+  s3Client: S3Client,
+  bucketName: string,
+  objectKey: string,
+  s3UploadId: string,
+): Promise<UploadedPart[]> {
+  const parts: UploadedPart[] = [];
+  let partNumberMarker: string | undefined;
+  do {
+    const listed: ListPartsCommandOutput = await s3Client.send(
+      new ListPartsCommand({
+        Bucket: bucketName,
+        Key: objectKey,
+        UploadId: s3UploadId,
+        ...(partNumberMarker !== undefined ? { PartNumberMarker: partNumberMarker } : {}),
+      }),
+    );
+    for (const part of listed.Parts ?? []) {
+      if (part.PartNumber !== undefined && part.ETag !== undefined) {
+        parts.push({ partNumber: part.PartNumber, etag: part.ETag });
+      }
+    }
+    partNumberMarker = listed.IsTruncated
+      ? (listed.NextPartNumberMarker ?? partNumberMarker)
+      : undefined;
+  } while (partNumberMarker !== undefined);
+  return parts;
+}

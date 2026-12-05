@@ -195,6 +195,16 @@ describe("POST /api/v1/:org/storage/uploads (begin)", () => {
         (command as { input: { ContentType?: string } }).input?.ContentType === "image/tiff",
     );
     expect(createCall).toBeDefined();
+    expect(vi.mocked(prisma.uploadSession.findFirst)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          userId: USER_ID,
+          connectionId: CONNECTION_ID,
+          objectPath: OBJECT_PATH,
+          status: "PENDING",
+        }),
+      }),
+    );
     expect(vi.mocked(prisma.uploadSession.create)).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -245,6 +255,32 @@ describe("POST /api/v1/:org/storage/uploads (begin)", () => {
     expect(s3SendMock).not.toHaveBeenCalled();
   });
 
+  test("RAW stored grants say read-write but the catalog resolves read-only → 403", async () => {
+    vi.mocked(getConnection).mockResolvedValue(
+      mock.connectionConfig({
+        name: "Lab Bucket",
+        grants: [mock.connectionGrant({ accessLevel: "read-write" })],
+      }) as never,
+    );
+    vi.mocked(getProviderCatalog).mockResolvedValue(
+      mock.providerCatalog({
+        providerRoles: [
+          mock.providerRole({ accessLevel: "read-only", bucketIds: ["bucket-mock-id"] }),
+        ],
+      }),
+    );
+    vi.mocked(getBucketCatalog).mockResolvedValue(mock.bucketCatalog());
+
+    const response = await beginAction(buildArgs(beginBody()));
+    const body = (await response.json()) as { error: string };
+
+    expect(response.status).toBe(403);
+    expect(body.error).toBe(
+      'Connection "Lab Bucket" does not permit general write at path "folder/slide.ome.tiff" — access level must be "read-write" or "admin"',
+    );
+    expect(s3SendMock).not.toHaveBeenCalled();
+  });
+
   test("connection not visible → 403, no S3 call", async () => {
     vi.mocked(getConnection).mockResolvedValue(null);
     const response = await beginAction(buildArgs(beginBody()));
@@ -255,26 +291,95 @@ describe("POST /api/v1/:org/storage/uploads (begin)", () => {
   test("idempotent resume: PENDING row re-presigns without CreateMultipartUpload", async () => {
     seedWritableConnection();
     vi.mocked(prisma.uploadSession.findFirst).mockResolvedValue(storedRow() as never);
-    s3SendMock.mockResolvedValue({ Parts: [{ PartNumber: 1 }, { PartNumber: 3 }] });
+    s3SendMock.mockResolvedValue({
+      Parts: [
+        { PartNumber: 1, ETag: '"etag-1"' },
+        { PartNumber: 3, ETag: '"etag-3"' },
+      ],
+    });
 
     const response = await beginAction(buildArgs(beginBody()));
     const body = (await response.json()) as {
       upload_id: string;
       urls: string[];
-      uploaded_parts: number[];
+      uploaded_parts: { partNumber: number; etag: string }[];
       resumable: boolean;
     };
 
     expect(response.status).toBe(200);
     expect(body.upload_id).toBe("upload-1");
     expect(body.resumable).toBe(true);
-    expect(body.uploaded_parts).toEqual([1, 3]);
+    expect(body.uploaded_parts).toEqual([
+      { partNumber: 1, etag: '"etag-1"' },
+      { partNumber: 3, etag: '"etag-3"' },
+    ]);
     expect(body.urls).toHaveLength(3);
 
     const commandNames = s3SendMock.mock.calls.map(([command]) => command.constructor.name);
     expect(commandNames).not.toContain("CreateMultipartUploadCommand");
     expect(commandNames).toContain("ListPartsCommand");
     expect(vi.mocked(prisma.uploadSession.create)).not.toHaveBeenCalled();
+  });
+
+  test("resume paginates ListParts through IsTruncated up to the last page", async () => {
+    seedWritableConnection();
+    vi.mocked(prisma.uploadSession.findFirst).mockResolvedValue(storedRow() as never);
+    s3SendMock
+      .mockResolvedValueOnce({
+        Parts: [{ PartNumber: 1, ETag: '"etag-1"' }],
+        IsTruncated: true,
+        NextPartNumberMarker: "1",
+      })
+      .mockResolvedValueOnce({
+        Parts: [{ PartNumber: 2, ETag: '"etag-2"' }],
+        IsTruncated: true,
+        NextPartNumberMarker: "2",
+      })
+      .mockResolvedValueOnce({ Parts: [{ PartNumber: 3, ETag: '"etag-3"' }] });
+
+    const response = await beginAction(buildArgs(beginBody()));
+    const body = (await response.json()) as {
+      uploaded_parts: { partNumber: number; etag: string }[];
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.uploaded_parts).toEqual([
+      { partNumber: 1, etag: '"etag-1"' },
+      { partNumber: 2, etag: '"etag-2"' },
+      { partNumber: 3, etag: '"etag-3"' },
+    ]);
+
+    const listCalls = s3SendMock.mock.calls.filter(
+      ([command]) => command.constructor.name === "ListPartsCommand",
+    );
+    expect(listCalls).toHaveLength(3);
+    expect(
+      (listCalls[1]?.[0] as { input: { PartNumberMarker?: string } }).input.PartNumberMarker,
+    ).toBe("1");
+    expect(
+      (listCalls[2]?.[0] as { input: { PartNumberMarker?: string } }).input.PartNumberMarker,
+    ).toBe("2");
+  });
+
+  test("resume with a changed size is a 409 with a clear message", async () => {
+    seedWritableConnection();
+    vi.mocked(prisma.uploadSession.findFirst).mockResolvedValue(
+      storedRow({ partCount: 2, size: BigInt(PART_SIZE * 2) }) as never,
+    );
+
+    const response = await beginAction(buildArgs(beginBody()));
+    const body = (await response.json()) as { error: string };
+
+    expect(response.status).toBe(409);
+    expect(body.error).toContain("different size is already pending");
+    expect(s3SendMock).not.toHaveBeenCalled();
+    expect(vi.mocked(prisma.uploadSession.create)).not.toHaveBeenCalled();
+  });
+
+  test("empty objectPath fails validation at the route schema", async () => {
+    const response = await beginAction(buildArgs(beginBody({ objectPath: "" })));
+    expect(response.status).toBe(400);
+    expect(s3SendMock).not.toHaveBeenCalled();
   });
 
   test("part-plan ceiling: size above 10,000 parts is rejected before any work", async () => {
@@ -408,6 +513,40 @@ describe("POST /api/v1/:org/storage/uploads/complete", () => {
     vi.mocked(prisma.uploadSession.findFirst).mockResolvedValue(null);
     const response = await completeAction(buildArgs(completeBody()));
     expect(response.status).toBe(404);
+    expect(vi.mocked(prisma.uploadSession.findFirst)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "upload-1", organization: ORG }),
+      }),
+    );
+  });
+
+  test("a lifecycle-reaped upload (PENDING row, no object) is a 409, not a 502", async () => {
+    seedWritableConnection();
+    vi.mocked(prisma.uploadSession.findFirst).mockResolvedValue(storedRow() as never);
+    s3SendMock
+      .mockRejectedValueOnce(s3Error("NoSuchUpload"))
+      .mockRejectedValueOnce(s3Error("NotFound"));
+
+    const response = await completeAction(buildArgs(completeBody()));
+    const body = (await response.json()) as { error: string };
+
+    expect(response.status).toBe(409);
+    expect(body.error).toBe("The multipart upload no longer exists on the storage provider");
+  });
+
+  test("complete addresses the same object key the begin wrote (resolveConnectionPrefix)", async () => {
+    seedWritableConnection();
+    vi.mocked(prisma.uploadSession.findFirst).mockResolvedValue(storedRow() as never);
+    vi.mocked(prisma.uploadSession.updateMany).mockResolvedValue({ count: 1 } as never);
+    s3SendMock.mockResolvedValue({ VersionId: "version-7" });
+
+    const response = await completeAction(buildArgs(completeBody()));
+    expect(response.status).toBe(200);
+
+    const completeCall = s3SendMock.mock.calls.find(
+      ([command]) => command.constructor.name === "CompleteMultipartUploadCommand",
+    );
+    expect((completeCall?.[0] as { input: { Key?: string } }).input.Key).toBe(OBJECT_PATH);
   });
 
   test("part number above the row's partCount is a 400", async () => {
@@ -561,6 +700,26 @@ describe("POST /api/v1/:org/storage/uploads/abort", () => {
     vi.mocked(prisma.uploadSession.findFirst).mockResolvedValue(null);
     const response = await abortAction(buildArgs(abortBody));
     expect(response.status).toBe(404);
+    expect(vi.mocked(prisma.uploadSession.findFirst)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "upload-1", organization: ORG }),
+      }),
+    );
+  });
+
+  test("abort addresses the same object key the begin wrote (resolveConnectionPrefix)", async () => {
+    seedWritableConnection();
+    vi.mocked(prisma.uploadSession.findFirst).mockResolvedValue(storedRow() as never);
+    vi.mocked(prisma.uploadSession.updateMany).mockResolvedValue({ count: 1 } as never);
+    s3SendMock.mockResolvedValue({});
+
+    const response = await abortAction(buildArgs(abortBody));
+    expect(response.status).toBe(200);
+
+    const abortCall = s3SendMock.mock.calls.find(
+      ([command]) => command.constructor.name === "AbortMultipartUploadCommand",
+    );
+    expect((abortCall?.[0] as { input: { Key?: string } }).input.Key).toBe(OBJECT_PATH);
   });
 });
 
