@@ -86,7 +86,7 @@ describe("session notification flash", () => {
     expect(screen.queryByText(notification.message)).not.toBeInTheDocument();
 
     // The same notice, raised again later — a fresh dismissal identity.
-    rerender(<SessionNotification notification={{ ...notification, dismissedAt: 2 }} />);
+    rerender(<SessionNotification notification={{ ...notification, raisedAt: 2 }} />);
     expect(screen.getByText(notification.message)).toBeInTheDocument();
   });
 });

@@ -293,7 +293,7 @@ export function SessionNotification({ notification }: { notification?: Notificat
   // earlier dismissal.
   const notificationKey = notification
     ? `${notification.status ?? "info"}:${notification.message}:${action?.href ?? ""}:${
-        notification.dismissedAt ?? ""
+        notification.raisedAt ?? ""
       }`
     : "";
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);

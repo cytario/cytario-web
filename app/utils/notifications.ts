@@ -18,7 +18,7 @@ export interface NotificationInput {
    * session flash is consumed on read, so an identical notice delivered later
    * must render again rather than match an earlier dismissal.
    */
-  dismissedAt?: number;
+  raisedAt?: number;
 }
 
 /** Map backend notification status (which includes "warning") to ToastVariant. */
