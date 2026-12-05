@@ -202,7 +202,7 @@ describe("materialization, paging and count SQL", () => {
     });
 
     expect(sql).toContain(`WHERE "marker_positive_pd-1" = TRUE`);
-    expect(sql).toContain(`row_number() OVER ("object" DESC NULLS LAST) AS __rn`);
+    expect(sql).toContain(`row_number() OVER (ORDER BY "object" DESC NULLS LAST) AS __rn`);
     expect(sql).not.toContain("CREATE OR REPLACE TEMP VIEW");
   });
 

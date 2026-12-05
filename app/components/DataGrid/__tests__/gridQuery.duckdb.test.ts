@@ -1,0 +1,308 @@
+// @vitest-environment node
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import type { DuckDBConnection } from "@duckdb/node-api";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import type { ParquetColumn } from "../getParquetSchema";
+import {
+  buildCountSql,
+  buildDatasetMaterializationSql,
+  buildPageSql,
+  buildQueryMaterializationSql,
+  buildSourceSql,
+  buildTableExistsSql,
+  classifyStatement,
+  ROW_TABLE,
+} from "../gridQuery";
+import type { ColumnFilter, GridSort } from "../gridQuery";
+
+/**
+ * Executes the generated SQL against a real DuckDB. Unit strings cannot catch a
+ * binder error, a wrong ESCAPE clause, or a window ORDER BY that silently does
+ * not order — this tier can.
+ */
+
+let instance: DuckDBInstance;
+let connection: DuckDBConnection;
+let directory: string;
+let sourceSql: string;
+let columns: ParquetColumn[];
+
+const scalar = async (sql: string): Promise<unknown> => {
+  const reader = await connection.runAndReadAll(sql);
+  const [row] = reader.getRowObjects();
+  return row ? Object.values(row)[0] : undefined;
+};
+
+const asNumber = (value: unknown): number =>
+  typeof value === "bigint" ? Number(value) : Number(value);
+
+const rows = async (sql: string) => {
+  const reader = await connection.runAndReadAll(sql);
+  return reader.getRowObjectsJson();
+};
+
+beforeAll(async () => {
+  directory = await mkdtemp(path.join(tmpdir(), "grid-query-"));
+  const parquetPath = path.join(directory, "results.parquet");
+
+  instance = await DuckDBInstance.create(":memory:");
+  connection = await instance.connect();
+
+  // 300 rows: `object` deliberately out of order, so a page-local sort or a
+  // lost ORDER BY is visible, plus text with a literal % and _ to escape.
+  await connection.run(`
+    COPY (
+      SELECT
+        (299 - i)::BIGINT AS object,
+        (i * 1.5)::DOUBLE AS x,
+        'label_' || (i % 5) || CASE WHEN i = 7 THEN '%_x' ELSE '' END AS name,
+        (i % 2 = 0) AS marker_positive_cd3,
+        (i % 3 = 0) AS "marker_positive_pd-1",
+        CASE WHEN i = 11 THEN NULL ELSE (i % 4 = 0) END AS marker_positive_nullable
+      FROM range(300) tbl(i)
+    ) TO '${parquetPath}' (FORMAT PARQUET)
+  `);
+
+  sourceSql = buildSourceSql(parquetPath, "Parquet");
+
+  const describe = await connection.runAndReadAll(`DESCRIBE SELECT * FROM ${sourceSql}`);
+  columns = describe.getRowObjects().map((row) => ({
+    name: String(row.column_name),
+    type: String(row.column_type),
+  }));
+}, 60_000);
+
+afterAll(async () => {
+  connection?.closeSync();
+  instance?.closeSync();
+  await rm(directory, { recursive: true, force: true });
+});
+
+const materialize = async (filters: ColumnFilter[] = [], sort: GridSort | null = null) => {
+  await connection.run(buildDatasetMaterializationSql({ sourceSql, filters, sort }));
+};
+
+const page = async (limit: number, offset: number) => {
+  const statement = await connection.prepare(buildPageSql(ROW_TABLE));
+  statement.bindInteger(1, limit);
+  statement.bindInteger(2, offset);
+  const reader = await statement.runAndReadAll();
+  statement.destroySync();
+  return reader.getRowObjectsJson();
+};
+
+describe("real DuckDB: materialization and paging", () => {
+  test("the generated DESCRIBE reports the top-level columns", () => {
+    expect(columns.map((column) => column.name)).toEqual([
+      "object",
+      "x",
+      "name",
+      "marker_positive_cd3",
+      "marker_positive_pd-1",
+      "marker_positive_nullable",
+    ]);
+  });
+
+  test("sorting ascending pages monotonically with no duplicates or gaps", async () => {
+    await materialize([], { columnId: "object", direction: "asc" });
+
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(300);
+
+    const collected: number[] = [];
+    for (let offset = 0; offset < 300; offset += 40) {
+      const batch = await page(40, offset);
+      collected.push(...batch.map((row) => Number(row.object)));
+    }
+
+    expect(collected).toHaveLength(300);
+    expect(new Set(collected).size).toBe(300);
+    expect(collected[0]).toBe(0);
+    expect(collected.at(-1)).toBe(299);
+    expect([...collected].sort((left, right) => left - right)).toEqual(collected);
+  });
+
+  test("descending puts the maximum first — the sort is not page-local", async () => {
+    await materialize([], { columnId: "object", direction: "desc" });
+    const first = await page(5, 0);
+    expect(Number(first[0].object)).toBe(299);
+    expect(first.map((row) => Number(row.object))).toEqual([299, 298, 297, 296, 295]);
+  });
+
+  test("nulls sort last in both directions", async () => {
+    await materialize([], { columnId: "marker_positive_nullable", direction: "desc" });
+    const descending = await page(300, 0);
+    expect(descending.at(-1)?.marker_positive_nullable).toBeNull();
+
+    await materialize([], { columnId: "marker_positive_nullable", direction: "asc" });
+    const ascending = await page(300, 0);
+    expect(ascending.at(-1)?.marker_positive_nullable).toBeNull();
+  });
+
+  test("the liveness probe reports a live table and a missing one", async () => {
+    await materialize();
+    expect(asNumber(await scalar(buildTableExistsSql(ROW_TABLE)))).toBe(1);
+    expect(asNumber(await scalar(buildTableExistsSql("no_such_table")))).toBe(0);
+  });
+});
+
+describe("real DuckDB: filters", () => {
+  test("boolean tri-state", async () => {
+    await materialize([
+      { column: "marker_positive_cd3", filter: { kind: "boolean", value: "true" } },
+    ]);
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(150);
+
+    await materialize([
+      { column: "marker_positive_cd3", filter: { kind: "boolean", value: "false" } },
+    ]);
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(150);
+
+    await materialize([
+      { column: "marker_positive_cd3", filter: { kind: "boolean", value: "any" } },
+    ]);
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(300);
+  });
+
+  test("composed filters AND together", async () => {
+    await materialize([
+      { column: "marker_positive_cd3", filter: { kind: "boolean", value: "true" } },
+      { column: "marker_positive_pd-1", filter: { kind: "boolean", value: "true" } },
+    ]);
+    // cd3 true on even i (150), pd-1 true on i % 3 == 0 (100); both → multiples of 6.
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(50);
+  });
+
+  test("a hyphenated boolean column filters through the quoted identifier", async () => {
+    await materialize([
+      { column: "marker_positive_pd-1", filter: { kind: "boolean", value: "true" } },
+    ]);
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(100);
+  });
+
+  test("numeric operators", async () => {
+    await materialize([{ column: "x", filter: { kind: "number", operator: ">=", value: "300" } }]);
+    // x = i * 1.5 ≥ 300 → i ≥ 200 → 100 rows.
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(100);
+
+    await materialize([
+      {
+        column: "x",
+        filter: { kind: "number", operator: "between", value: "10", upperValue: "1.5" },
+      },
+    ]);
+    // Normalized to 1.5..10 → i in {1..6} → 6 rows.
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(6);
+  });
+
+  test("VARCHAR contains treats % and _ in the input as literals", async () => {
+    await materialize([{ column: "name", filter: { kind: "text", value: "%" } }]);
+    // Only the one row whose label literally contains '%'.
+    const matched = await rows(`SELECT name FROM ${ROW_TABLE}`);
+    expect(matched).toHaveLength(1);
+    expect(matched[0].name).toContain("%_x");
+
+    await materialize([{ column: "name", filter: { kind: "text", value: "label_1" } }]);
+    // A literal underscore: matches label_1 (one row per 5-cycle), not label_10.
+    const underscored = await rows(`SELECT name FROM ${ROW_TABLE}`);
+    expect(underscored.every((row) => String(row.name).startsWith("label_1"))).toBe(true);
+    expect(underscored.length).toBe(60);
+  });
+
+  test("VARCHAR contains is case-insensitive", async () => {
+    await materialize([{ column: "name", filter: { kind: "text", value: "LABEL_3" } }]);
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(60);
+  });
+
+  test("a filtered sort keeps the filtered order", async () => {
+    await materialize(
+      [{ column: "marker_positive_cd3", filter: { kind: "boolean", value: "true" } }],
+      { columnId: "object", direction: "desc" },
+    );
+    // cd3 is true on even i, so object = 299 - i is odd.
+    const batch = await page(5, 0);
+    expect(batch.map((row) => Number(row.object))).toEqual([299, 297, 295, 293, 291]);
+  });
+});
+
+describe("real DuckDB: user SQL", () => {
+  test("a scalar query result summarizes to one row", async () => {
+    const statement = classifyStatement(
+      "SELECT COUNT(*) FILTER (WHERE marker_positive_cd3) AS positives FROM data",
+    );
+    if (!statement.ok) throw new Error(statement.reason);
+
+    await connection.run(`CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ${sourceSql}`);
+    await connection.run(buildQueryMaterializationSql(statement.sql));
+
+    const result = await rows("SELECT * FROM grid_query_rows");
+    expect(result).toHaveLength(1);
+    expect(Number(result[0].positives)).toBe(150);
+  });
+
+  test("a query on the pd-1 column works only when the identifier is quoted", async () => {
+    await connection.run(`CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ${sourceSql}`);
+
+    const quoted = classifyStatement(
+      `SELECT count(*) AS n FROM data WHERE "marker_positive_pd-1" = true`,
+    );
+    expect(quoted.ok).toBe(true);
+
+    const unquoted = classifyStatement(
+      `SELECT count(*) AS n FROM data WHERE marker_positive_pd-1 = true`,
+    );
+    expect(unquoted.ok).toBe(true);
+    // The allowlist passes it; the engine is the one that rejects the bare
+    // hyphen — which is why the error surface must be able to explain it.
+    await expect(connection.runAndReadAll(unquoted.ok ? unquoted.sql : "")).rejects.toThrow();
+  });
+
+  test("an allowed statement that writes at runtime is still rejected before execution", async () => {
+    await connection.run(`CREATE TABLE guard (a INTEGER)`);
+    await connection.run(`INSERT INTO guard VALUES (1)`);
+
+    const smuggled = classifyStatement("EXPLAIN ANALYZE INSERT INTO guard VALUES (2)");
+    expect(smuggled.ok).toBe(false);
+
+    const cte = classifyStatement("WITH x AS (SELECT 2 AS v) INSERT INTO guard SELECT v FROM x");
+    expect(cte.ok).toBe(false);
+
+    expect(asNumber(await scalar("SELECT count(*) FROM guard"))).toBe(1);
+  });
+
+  test("a rejected statement never reaches the engine", async () => {
+    for (const sql of [
+      "UPDATE data SET object = 0",
+      "PRAGMA database_list",
+      "SET threads = 1",
+      "ATTACH 'x.db'",
+      "COPY data TO 'x.csv'",
+      "INSTALL spatial",
+      "DELETE FROM data",
+      "SELECT 1; DELETE FROM data",
+      "CREATE TABLE x AS SELECT 1",
+      "LOAD httpfs",
+    ]) {
+      expect(classifyStatement(sql).ok).toBe(false);
+    }
+  });
+
+  test("an empty query result still has columns from DESCRIBE", async () => {
+    await connection.run(`CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ${sourceSql}`);
+    await connection.run(
+      buildQueryMaterializationSql("SELECT object, x FROM data WHERE object < 0"),
+    );
+
+    expect(await rows("SELECT * FROM grid_query_rows")).toHaveLength(0);
+
+    const describe = await connection.runAndReadAll("DESCRIBE SELECT * FROM grid_query_rows");
+    expect(describe.getRowObjects().map((row) => String(row.column_name))).toEqual([
+      "__rn",
+      "object",
+      "x",
+    ]);
+  });
+});
