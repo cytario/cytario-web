@@ -1,10 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
 
 import { authContext } from "~/.server/auth/authMiddleware";
+import { getBucketCatalogForService } from "~/.server/providers/bucketCatalog.server";
 import { getProviderCatalogForService } from "~/.server/providers/providerCatalog.server";
 import { loader } from "~/routes/api/cyberduck-profile.$id";
 import { getConnection } from "~/routes/connections/connections.server";
 import mock from "~/utils/__tests__/__mocks__";
+
+const getBucketCatalogForServiceMock = vi.hoisted(() => vi.fn());
 
 vi.mock("~/.server/db/prisma", () => ({ prisma: {} }));
 vi.mock("~/.server/db/redis", () => ({ redis: {} }));
@@ -13,6 +16,12 @@ vi.mock("~/.server/providers/providerCatalog.server", async () => {
     "~/.server/providers/providerCatalog.server",
   );
   return { ...actual, getProviderCatalogForService: vi.fn() };
+});
+vi.mock("~/.server/providers/bucketCatalog.server", async () => {
+  const actual = await vi.importActual<typeof import("~/.server/providers/bucketCatalog.server")>(
+    "~/.server/providers/bucketCatalog.server",
+  );
+  return { ...actual, getBucketCatalogForService: getBucketCatalogForServiceMock };
 });
 vi.mock("~/routes/connections/connections.server", () => ({
   getConnection: vi.fn(),
@@ -82,6 +91,11 @@ function rolearnOf(profileXml: string): string | undefined {
     ?.split("<string>")[1]
     ?.split("</string>")[0];
 }
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  getBucketCatalogForServiceMock.mockResolvedValue({ buckets: [] });
+});
 
 describe("cyberduck-profile loader — SRS-CY-43111", () => {
   test("a gate-locked connection yields no profile at all", async () => {
@@ -204,6 +218,33 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
     const response = (await loader(buildArgs(mock.user()))) as Response;
 
     expect(response.status).toBe(502);
+  });
+
+  test("the bucket catalog is fetched through the service path, not the user bearer", async () => {
+    vi.mocked(getConnection).mockResolvedValue(sharedConnection());
+    vi.mocked(getProviderCatalogForService).mockResolvedValue(
+      mock.providerCatalog({
+        providerRoles: [
+          mock.providerRole({
+            roleArn: ADMIN_ARN,
+            accessLevel: "admin",
+            bucketIds: ["bucket-mock-id"],
+          }),
+        ],
+      }),
+    );
+    getBucketCatalogForServiceMock.mockResolvedValue(mock.bucketCatalog());
+    const user = mock.user({
+      organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
+    });
+
+    const response = (await loader(buildArgs(user))) as Response;
+
+    expect(response.status).toBe(200);
+    // Org by alias, no user token involved — a user-mode failure must be unable
+    // to pin this lookup.
+    expect(getBucketCatalogForService).toHaveBeenCalledWith("org1");
+    expect(getBucketCatalogForService).not.toHaveBeenCalledWith("org1", expect.anything());
   });
 
   test("connection not visible to the user is 404", async () => {

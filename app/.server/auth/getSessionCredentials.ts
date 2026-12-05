@@ -253,7 +253,7 @@ export const getAllSessionCredentials = async (
   // bucket's region. Portal builds only; unavailability degrades to the
   // connection region.
   let bucketCatalog: Awaited<ReturnType<typeof getBucketCatalog>> | undefined;
-  if (cytarioConfig.providers.source === "portal") {
+  if (cytarioConfig.providers.source === "portal" && portalAccessToken) {
     try {
       bucketCatalog = await getBucketCatalog(organization, portalAccessToken);
     } catch {

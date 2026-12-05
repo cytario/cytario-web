@@ -48,6 +48,7 @@ export async function resolveConnectSrcHosts(request: Request): Promise<string[]
       organization,
       subjectToken,
     ).catch(() => undefined);
+    if (!accessToken) return [];
     const catalog = await getProviderCatalog(organization, accessToken);
     const hosts = new Set<string>();
 
@@ -95,6 +96,7 @@ export async function resolveConnectSrcHosts(request: Request): Promise<string[]
  * the lookup fails — the provider-default regions still cover the org. */
 async function fetchBucketCatalog(organization: string, accessToken?: string) {
   if (cytarioConfig.providers.source !== "portal") return undefined;
+  if (!accessToken) return undefined;
   try {
     return await getBucketCatalog(organization, accessToken);
   } catch {

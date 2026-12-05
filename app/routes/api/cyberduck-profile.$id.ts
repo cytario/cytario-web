@@ -3,7 +3,7 @@ import { ActionFunctionArgs } from "react-router";
 import { authContext, authMiddleware } from "~/.server/auth/authMiddleware";
 import { pickGrantForUser } from "~/.server/auth/getSessionCredentials";
 import { entitlementRefusal } from "~/.server/connections/connectionEntitlement.server";
-import { getBucketCatalog } from "~/.server/providers/bucketCatalog.server";
+import { getBucketCatalogForService } from "~/.server/providers/bucketCatalog.server";
 import {
   getProviderCatalogForService,
   resolveConnectionProviderWithGrants,
@@ -48,10 +48,8 @@ export const loader = async ({ params, context }: ActionFunctionArgs) => {
   // user's most permissive applicable grant.
   let resolvedConnectionProvider;
   try {
-    // Service-auth lookup: the CyberDuck profile is minted by the host, not
-    // under a user bearer the portal would accept.
     const catalog = await getProviderCatalogForService(connectionConfig.organization);
-    const bucketCatalog = await getBucketCatalog(connectionConfig.organization).catch(
+    const bucketCatalog = await getBucketCatalogForService(connectionConfig.organization).catch(
       () => undefined,
     );
     const resolved = resolveConnectionProviderWithGrants(catalog, connectionConfig, bucketCatalog);
