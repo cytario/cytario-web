@@ -46,6 +46,17 @@ vi.mock("@aws-sdk/client-sts", () => ({
   },
 }));
 
+const BACKING_PROVIDER_CONNECTION = {
+  id: "pc-1",
+  name: "Prod",
+  providerType: "aws",
+  endpoint: null,
+  region: "eu-central-1",
+  status: "connected",
+  isPublic: false,
+  entitled: true,
+} as ProviderCatalog["providerConnections"][number];
+
 const EMPTY_CATALOG: ProviderCatalog = {
   providerConnections: [],
   providerRoles: [],
@@ -382,7 +393,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
     const imagePullSecretRef =
       "arn:aws:secretsmanager:eu-central-1:825967678234:secret:cytario-compute/cp-1/registry-pull";
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -442,7 +453,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole returns a null imagePullSecretRef when the provider has no connected catalog", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -549,7 +560,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
         "arn:aws:secretsmanager:eu-central-1:825967678234:secret:cytario-compute/cp-1/registry-pull/ac-dev",
     };
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -602,7 +613,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole omits the map entirely on a payload that predates it", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -653,7 +664,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole resolves a named provider id among the org's connected providers (SRS-CY-37302)", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -748,7 +759,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole rejects a provider id that is not a connected provider of the org (SRS-CY-44107 analog)", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -826,7 +837,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole projects defaultResources and maxResources from the provider record (SRS-CY-415110)", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -881,7 +892,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole omits defaultResources/maxResources when the provider record carries null", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -1757,7 +1768,7 @@ describe("JobLedger tenant isolation (SDS-CY-080900/010099)", () => {
 
   test("assumeComputeRole(org) mints for the passed org, overriding the context org", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -1800,7 +1811,7 @@ describe("JobLedger tenant isolation (SDS-CY-080900/010099)", () => {
 
   test("assumeComputeRole() with no arg uses the context org (session path)", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
