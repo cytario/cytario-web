@@ -81,9 +81,8 @@ export async function withRetries<T>(
     } catch (error) {
       lastError = error;
       if (error instanceof DOMException && error.name === "AbortError") throw error;
-      if (!isRetryableError(error) || attempt === attempts - 1) {
-        throw error;
-      }
+      if (!isRetryableError(error)) throw error;
+      if (attempt === attempts - 1) throw new RetryExhaustedError(attempts, lastError);
       const delay = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs);
       await doSleep(delay);
     }

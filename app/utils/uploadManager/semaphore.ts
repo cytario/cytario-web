@@ -9,10 +9,12 @@ export const UPLOAD_CONCURRENCY = 6;
  */
 class Semaphore {
   private permits: number;
+  private readonly maxPermits: number;
   private readonly queue: Waiter[] = [];
 
   constructor(permits: number) {
     this.permits = permits;
+    this.maxPermits = permits;
   }
 
   acquire(): Promise<void> {
@@ -31,7 +33,7 @@ class Semaphore {
       next();
       return;
     }
-    this.permits = Math.min(this.permits + 1, UPLOAD_CONCURRENCY);
+    this.permits = Math.min(this.permits + 1, this.maxPermits);
   }
 
   async withPermit<T>(fn: () => Promise<T>): Promise<T> {

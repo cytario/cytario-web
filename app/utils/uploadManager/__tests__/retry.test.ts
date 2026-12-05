@@ -108,7 +108,7 @@ describe("withRetries", () => {
     expect(sleeps).not.toHaveBeenCalled();
   });
 
-  test("surfaces the last error after attempts are exhausted", async () => {
+  test("wraps the last error in RetryExhaustedError after attempts are exhausted", async () => {
     const fn = vi.fn(async () => {
       throw httpError(503);
     });
@@ -116,7 +116,8 @@ describe("withRetries", () => {
       (thrown: unknown) => thrown,
     );
     expect(fn).toHaveBeenCalledTimes(3);
-    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(RetryExhaustedError);
+    expect((error as RetryExhaustedError).lastError).toMatchObject({ status: 503 });
     expect((error as RetryExhaustedError).message).not.toBe("");
   });
 
