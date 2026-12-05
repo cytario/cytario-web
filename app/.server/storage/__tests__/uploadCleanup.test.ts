@@ -70,6 +70,42 @@ describe("sweepStaleUploadSessions", () => {
     expect(second.findStalePendingIds).not.toHaveBeenCalled();
   });
 
+  test("a run with no stale rows still records the rate-limit timestamp", async () => {
+    const deps = buildDeps({ ids: [] });
+    await sweepStaleUploadSessions("org1", deps);
+    const second = buildDeps({ ids: ["u9"], markCount: 1 });
+    const swept = await sweepStaleUploadSessions("org1", second);
+    expect(swept).toBe(0);
+    expect(second.findStalePendingIds).not.toHaveBeenCalled();
+  });
+
+  test("a failed run does not record the timestamp — the next request retries", async () => {
+    const deps = {
+      ...buildDeps({}),
+      findStalePendingIds: vi.fn<() => Promise<string[]>>(() =>
+        Promise.reject(new Error("db down")),
+      ),
+    };
+    await expect(sweepStaleUploadSessions("org1", deps)).rejects.toThrow("db down");
+
+    const retry = buildDeps({ ids: ["u1"], markCount: 1 });
+    const swept = await sweepStaleUploadSessions("org1", retry);
+    expect(swept).toBe(1);
+    expect(retry.findStalePendingIds).toHaveBeenCalled();
+  });
+
+  test("a markFailed failure does not record the timestamp — the next request retries", async () => {
+    const deps = {
+      ...buildDeps({ ids: ["u1"] }),
+      markFailedByIds: vi.fn<() => Promise<number>>(() => Promise.reject(new Error("db down"))),
+    };
+    await expect(sweepStaleUploadSessions("org1", deps)).rejects.toThrow("db down");
+
+    const retry = buildDeps({ ids: ["u1"], markCount: 1 });
+    const swept = await sweepStaleUploadSessions("org1", retry);
+    expect(swept).toBe(1);
+  });
+
   test("a later run after the interval sweeps again", async () => {
     const deps = buildDeps({ ids: ["u1"], markCount: 1 });
     await sweepStaleUploadSessions("org1", deps);
