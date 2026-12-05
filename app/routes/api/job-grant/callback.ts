@@ -140,9 +140,8 @@ export const loader = async (args: LoaderFunctionArgs) => {
     profileFromTokenClaims(decodeJwtClaims(authTokens.accessToken)) ?? sessionUser;
   const identity = toIdentity(userProfile, organization);
 
-  // Consult the seat gate BEFORE the exchange: a refused attempt must not
-  // mint the offline grant — each one leaves an orphaned Keycloak session
-  // behind. The endpoint lookup runs early for the same reason.
+  // The gate consult precedes the exchange: a refused attempt must not mint
+  // the offline grant — each mint leaves an orphaned Keycloak session behind.
   const endpoint = serverEndpointRegistry.findOrgScoped(pending.pluginPath);
   if (!endpoint || !endpoint.contribution.action) {
     console.error(`${label} Plugin endpoint ${pending.pluginPath} not found or has no action`);
