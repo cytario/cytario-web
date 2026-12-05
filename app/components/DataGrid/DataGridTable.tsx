@@ -1,4 +1,4 @@
-import { Checkbox, Button, Icon, TruncatedText } from "@cytario/design";
+import { Button, Checkbox, Icon, TruncatedText } from "@cytario/design";
 import {
   columnVisibilityFeature,
   createColumnHelper,
@@ -7,6 +7,7 @@ import {
   tableFeatures,
   useTable,
 } from "@tanstack/react-table";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { ColumnFilterMenu } from "./ColumnFilterMenu";
@@ -23,6 +24,9 @@ import { GeometrySvg } from "../GeometrySvg";
 import { wktToGeometry } from "~/utils/geometry";
 
 const features = tableFeatures({ columnVisibilityFeature, rowSortingFeature });
+
+export const ROW_HEIGHT = 48;
+const OVERSCAN = 10;
 
 type GridRow = Record<string, unknown>;
 
@@ -110,6 +114,17 @@ export function DataGridTable({
 
   const { rows: tableRows } = table.getRowModel();
   const gridTemplateColumns = `64px repeat(${Math.max(tableColumns.length - 1, 1)}, minmax(72px, 1fr))`;
+
+  // Virtualized: only the visible window becomes DOM, so loading dozens of
+  // additional pages cannot accumulate tens of thousands of cells.
+  const virtualizer = useVirtualizer({
+    count: tableRows.length,
+    getScrollElement: () => containerRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: OVERSCAN,
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
 
   useEffect(() => {
     const container = containerRef.current;
@@ -204,25 +219,40 @@ export function DataGridTable({
             </tr>
           ))}
         </thead>
-        <tbody className={isStale ? "opacity-60 transition-opacity" : "transition-opacity"}>
-          {tableRows.map((row) => (
-            <tr key={row.id} className="grid hover:bg-accent" style={{ gridTemplateColumns }}>
-              {row.getVisibleCells().map((cell) => {
-                const column = columns.find((candidate) => candidate.name === cell.column.id);
-                const isNumeric = column ? isNumericColumnType(column.type) : false;
-                return (
-                  <td
-                    key={cell.id}
-                    className={`flex min-h-12 items-center overflow-hidden border-b border-border px-3 ${
-                      isNumeric ? "justify-end tabular-nums" : ""
-                    } ${cell.column.id === "#" ? "text-muted-foreground tabular-nums" : ""}`}
-                  >
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
+        <tbody
+          className={isStale ? "opacity-60 transition-opacity" : "transition-opacity"}
+          style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}
+        >
+          {virtualItems.map((virtualRow) => {
+            const row = tableRows[virtualRow.index];
+            if (!row) return null;
+            return (
+              <tr
+                key={row.id}
+                className="hover:bg-accent absolute grid w-full"
+                style={{
+                  gridTemplateColumns,
+                  height: `${virtualRow.size}px`,
+                  transform: `translateY(${virtualRow.start}px)`,
+                }}
+              >
+                {row.getVisibleCells().map((cell) => {
+                  const column = columns.find((candidate) => candidate.name === cell.column.id);
+                  const isNumeric = column ? isNumericColumnType(column.type) : false;
+                  return (
+                    <td
+                      key={cell.id}
+                      className={`flex items-center overflow-hidden border-b border-border px-3 ${
+                        isNumeric ? "justify-end tabular-nums" : ""
+                      } ${cell.column.id === "#" ? "text-muted-foreground tabular-nums" : ""}`}
+                    >
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       {hasMore && onLoadMore && (

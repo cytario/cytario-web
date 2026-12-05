@@ -3,7 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 
 import { sampleColumns, sampleRows } from "./fixtures";
+import { useVirtualizerMock, VIRTUALIZED_ROWS } from "./virtualizerMock";
 import { DataGrid } from "../DataGrid";
+import { ROW_HEIGHT } from "../DataGridTable";
 import { getParquetTopLevelSchema } from "../getParquetSchema";
 import {
   getGridSchema,
@@ -12,6 +14,8 @@ import {
   resolveDataset,
   runGridQuery,
 } from "../gridConnection";
+
+vi.mock("@tanstack/react-virtual", () => ({ useVirtualizer: useVirtualizerMock }));
 
 vi.mock("../getParquetSchema", () => ({
   getParquetTopLevelSchema: vi.fn(),
@@ -64,6 +68,44 @@ const findHeader = (name: RegExp) => screen.getByRole("columnheader", { name });
 
 const lastFilters = () =>
   (vi.mocked(materializeDataset).mock.calls.at(-1)?.[1] as { filters: unknown }).filters;
+
+describe("DataGrid virtualization", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prepareReadyGrid();
+  });
+
+  test("the table is virtualized over the loaded rows", async () => {
+    renderGrid();
+    await screen.findByRole("table", { name: "Dataset rows" });
+
+    await waitFor(() => expect(useVirtualizerMock).toHaveBeenCalled());
+    const options = useVirtualizerMock.mock.calls.at(-1)?.[0];
+    expect(options?.count).toBe(sampleRows.length);
+    expect(options?.estimateSize()).toBe(ROW_HEIGHT);
+  });
+
+  test("only the virtual window becomes DOM, sized by the total", async () => {
+    renderGrid();
+    await screen.findByRole("table", { name: "Dataset rows" });
+    await screen.findByText("83581");
+
+    const body = screen.getAllByRole("row")[1].parentElement;
+    expect(body).toHaveStyle({ height: `${sampleRows.length * ROW_HEIGHT}px` });
+    expect(within(body as HTMLElement).getAllByRole("row")).toHaveLength(
+      Math.min(sampleRows.length, VIRTUALIZED_ROWS),
+    );
+  });
+
+  test("virtual rows carry a translate offset instead of stacking", async () => {
+    renderGrid();
+    await screen.findByText("83581");
+
+    const dataRows = screen.getAllByRole("row").slice(1);
+    expect(dataRows[0]).toHaveStyle({ transform: "translateY(0px)" });
+    expect(dataRows[1]).toHaveStyle({ transform: `translateY(${ROW_HEIGHT}px)` });
+  });
+});
 
 describe("DataGrid sorting", () => {
   beforeEach(() => {
