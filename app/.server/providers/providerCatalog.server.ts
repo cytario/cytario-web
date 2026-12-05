@@ -99,9 +99,7 @@ export async function getProviderCatalog(
   return providerCatalogCache.get(organization, accessToken);
 }
 
-/** Service-authenticated lookup: the portal resolves the org by alias from
- * its database, trusting the connections-API secret — no user bearer, so it
- * also serves callers holding no user token. */
+/** Service-authenticated lookup: the portal resolves the org by alias via the connections-API secret, with no user bearer. */
 export async function getProviderCatalogForService(organization: string): Promise<ProviderCatalog> {
   return providerCatalogCache.getForService(organization);
 }
@@ -151,9 +149,7 @@ async function fetchPortalCatalog(
 
   if (!response.ok) {
     console.error(`${label} Provider lookup returned ${response.status}`);
-    // The portal refusing a USER token — often a session minted before the org
-    // existed — heals on the next request, so the cache never pins it. A
-    // service-auth 401 is a bad secret and fails fast like any other fault.
+    // A user-token 401 heals on the next request, so the cache never pins it; a service-auth 401 is a bad secret and fails fast.
     if (response.status === 401 && mode === "user") {
       throw new PortalLookupUnauthorizedError();
     }

@@ -94,8 +94,7 @@ async function fetchPortalBuckets(
 
   if (!response.ok) {
     console.error(`${label} Bucket lookup returned ${response.status}`);
-    // A user-token 401 heals on the next request, so the cache never pins it;
-    // a service-auth 401 is a bad secret and fails fast like any other fault.
+    // A user-token 401 heals on the next request, so the cache never pins it; a service-auth 401 is a bad secret and fails fast.
     if (response.status === 401 && mode === "user") {
       throw new PortalBucketLookupUnauthorizedError();
     }

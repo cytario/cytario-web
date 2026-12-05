@@ -280,11 +280,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
-/**
- * Flash from the root loader's session notification (outside the router tree).
- * A notice carrying a call to action renders as a banner: the toast primitive
- * takes a message only.
- */
+/** Flash from the root loader's session notification; a notice with a call to action renders as a banner (the toast takes a message only). */
 export function SessionNotification({ notification }: { notification?: NotificationInput }) {
   const { toast } = useToast();
   const action = notification?.action;

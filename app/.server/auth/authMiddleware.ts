@@ -95,10 +95,7 @@ const tokenTtlSeconds = (token?: string): number => {
 const isTokenFresherThan = (token: string | undefined, bufferSeconds: number): boolean =>
   tokenTtlSeconds(token) >= bufferSeconds;
 
-/**
- * Whether a zero-org request is a data/API call: an explicit JSON Accept or a
- * path under the un-prefixed API carve-outs.
- */
+/** Whether a zero-org request is a data/API call: explicit JSON Accept or a path under the un-prefixed API carve-outs. */
 const wantsJsonResponse = (request: Request, pathname: string): boolean => {
   if (pathname.startsWith("/api/")) return true;
   const accept = request.headers.get("accept") ?? "";
@@ -111,11 +108,7 @@ const isComplete = (data: Partial<SessionData>): boolean => {
 
 const label = createLabel("authorize", "green");
 
-/**
- * The default org for a request that names none: the cross-app hint, else
- * the persisted preference — both membership-validated. Derived at use —
- * the session carries no org-flavored state.
- */
+/** The default org for a request that names none: cross-app hint, else persisted preference — both membership-validated, derived at use. */
 const resolveDefaultOrganization = async (
   user: UserProfile,
   hinted: string | undefined,
@@ -180,13 +173,7 @@ const fetchAllCredentials = async (
   };
 };
 
-/**
- * The org this request acts in: the URL's `/:org` segment when it names a
- * membership, else undefined — the caller falls back to the derived default
- * (persisted preference validated against memberships, else first alias). The
- * URL is authoritative; a foreign URL org never reaches the callers (the
- * middleware redirects before any credential work).
- */
+/** The org this request acts in: the URL's `/:org` segment when it names a membership, else undefined (the caller falls back to the derived default); a foreign URL org never reaches the callers. */
 const resolveRequestOrganization = (url: URL, user: UserProfile): string | undefined => {
   // Org-scoped API paths carry the org in the segment after /api/v1; page
   // paths carry it first. Both are membership-validated the same way.
@@ -202,10 +189,7 @@ interface AuthenticatedRequest {
   next: Parameters<MiddlewareFunction>[1];
 }
 
-/**
- * The JSON body a gate's refusal serializes: the message as `error`, plus the
- * CTA a UI can render beside it.
- */
+/** The JSON body a gate's refusal serializes: the message as `error`, plus the CTA a UI can render beside it. */
 const refusalBody = (
   outcome: { message?: string; resolveUrl?: string; resolveLabel?: string },
   fallback: string,
@@ -216,11 +200,7 @@ const refusalBody = (
     ...(outcome.resolveLabel ? { resolveLabel: outcome.resolveLabel } : {}),
   });
 
-/**
- * Runs the plugin gates ahead of credential minting, so a gated session cannot
- * fall through to an unscoped tenant read; gates receive only the PII-free
- * identity projection plus the resource facts this request names.
- */
+/** Runs the plugin gates ahead of credential minting, so a gated session cannot fall through to an unscoped tenant read. */
 const applyGates = async (
   request: Request,
   url: URL,

@@ -1,11 +1,6 @@
 import { cytarioConfig } from "~/config";
 
-/**
- * Burst window: a successful catalog lookup is shared by concurrent requests
- * for this long before the next call re-reads its source. Short by design —
- * nothing user-observable may go stale, and catalog changes must become
- * visible within seconds.
- */
+/** Burst window: a successful lookup is shared this long before the next call re-reads its source — short so catalog changes show within seconds. */
 export const CATALOG_BURST_WINDOW_MS = 2_000;
 
 const CATALOG_CACHE_MAX_ENTRIES = 100;
@@ -26,18 +21,8 @@ export interface CatalogCache<T> {
 }
 
 /**
- * Fetch-through cache for whole-org catalogs: always refetches on demand,
- * coalesces concurrent callers onto one in-flight promise, serves a success
- * only within the burst window, and memoizes failures for
- * `providers.catalogFailureBackoffMs` so an outage fails fast.
- *
- * The cache key (`buildCacheKey`) must already separate the auth modes — a
- * token-bearing and a service-auth lookup of the same org hit different
- * entries, so one's failure is never handed to the other.
- *
- * `retryFailure` exempts a failure from memoization: a refusal tied to the
- * caller's own token heals on the next request; a failure the caller cannot
- * influence (a bad service secret) stays memoized so it fails fast.
+ * Fetch-through cache for whole-org catalogs: always refetches on demand, coalesces concurrent callers onto one in-flight promise, serves a success only within the burst window, and memoizes failures for `providers.catalogFailureBackoffMs`.
+ * `buildCacheKey` must already separate the auth modes, and `retryFailure` exempts a token-tied refusal from memoization — the caller can influence it.
  */
 export function createCatalogCache<T>(
   fetchCatalog: (organization: string, mode: CatalogAuthMode, accessToken?: string) => Promise<T>,

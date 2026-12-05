@@ -69,9 +69,7 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
     return Response.json({ error: "Active organization required" }, { status: 403 });
   }
 
-  // Consult the seat gate before anything is stored: a refused submission
-  // must not start the flow, whose callback would otherwise mint the offline
-  // grant (an orphaned Keycloak session) before discovering the refusal.
+  // The gate is consulted before anything is stored: a refusal must not start a flow whose callback would mint the offline grant first.
   const endpoint = serverEndpointRegistry.findOrgScoped("/run");
   if (endpoint?.contribution.userMgmtAction) {
     try {

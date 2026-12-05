@@ -22,13 +22,7 @@ const label = createLabel("gates", "magenta");
 
 const FORM_CONTENT_TYPES = ["application/x-www-form-urlencoded", "multipart/form-data"];
 
-/**
- * The catalog is advisory: an unavailable catalog leaves the fact unknown
- * rather than failing the request — the plugin decides what unknown means.
- * A portal build without a token keeps the fact unknown too — the portal's
- * membership check cannot be skipped for a user-path caller; the OSS catalog
- * is local and carries no membership check, so it resolves without one.
- */
+// The catalog is advisory (unknown ≠ error, the plugin decides what unknown means); a portal build keeps the fact unknown without a token, while the local OSS catalog needs none.
 async function providerIsPublic(
   organization: string,
   providerConnectionId: string,
@@ -64,10 +58,7 @@ const formContentType = (request: Request): boolean => {
   return FORM_CONTENT_TYPES.some((type) => contentType.includes(type));
 };
 
-/**
- * Read off a clone so the action still owns the body; validation stays there
- * too — this only feeds the fact.
- */
+// Read off a clone so the action still owns the body; validation stays there — this only feeds the fact.
 async function submittedFields(request: Request): Promise<FormData | undefined> {
   if (!formContentType(request)) return undefined;
   try {
@@ -163,11 +154,7 @@ export async function resolveGateResource({
   return undefined;
 }
 
-/**
- * Asked once per connection — the same question a browse of it would ask, so
- * the listing and the browse cannot disagree. A `lock` or a `deny` marks the
- * row: either way the request for that connection would not proceed.
- */
+// Asked once per connection — the same question a browse of it would ask, so the listing and the browse cannot disagree; a lock or a deny both stop the request.
 export async function lockedConnections(
   user: UserProfile,
   organization: string,

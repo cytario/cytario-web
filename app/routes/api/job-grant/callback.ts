@@ -131,11 +131,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
     console.error(`${label} No auth tokens in session`);
     return redirect(jobsPath("?error=no_session"));
   }
-  // Re-read the claims so a group change made since login is visible.
-  // toIdentity derives the ACTING org's entitlements from the membership map
-  // (submit-phase grant resolution is group-scoped and must see this org's
-  // groups, not the session default's). Token-derived — the same claim set
-  // the refresh path re-derives from.
+  // Re-read the claims so a group change made since login is visible: submit-phase grant resolution is group-scoped and must see this org's groups.
   const userProfile =
     profileFromTokenClaims(decodeJwtClaims(authTokens.accessToken)) ?? sessionUser;
   const identity = toIdentity(userProfile, organization);

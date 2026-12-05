@@ -13,11 +13,7 @@ export interface NotificationInput {
   status?: NotificationType;
   duration?: number;
   action?: NotificationAction;
-  /**
-   * When the notice was raised. Part of a banner's dismissal identity: the
-   * session flash is consumed on read, so an identical notice delivered later
-   * must render again rather than match an earlier dismissal.
-   */
+  /** When the notice was raised — part of the banner's dismissal identity so a re-delivered identical notice renders again. */
   raisedAt?: number;
 }
 

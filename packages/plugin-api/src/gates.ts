@@ -5,12 +5,7 @@ export type GateOutcome =
   // Navigation redirect (absolute or app-relative). Host does NOT validate the
   // URL — don't interpolate user input here (open-redirect risk).
   | { kind: "redirect"; url: string }
-  // Blocks a single request without navigating — e.g. making a workspace
-  // read-only by denying unsafe methods. The host returns a Response with
-  // this status (default 403) and a JSON `{ error: message }` body the UI
-  // surfaces as a toast. Denying a GET yields the ErrorBoundary, so gates
-  // should branch on `method`. `resolveUrl` + `resolveLabel` let the UI
-  // render an actionable link alongside the message.
+  // Blocks a single request without navigating (e.g. read-only via unsafe-method deny); denying a GET yields the ErrorBoundary, so branch on `method`.
   | {
       kind: "deny";
       status?: number;
@@ -18,9 +13,7 @@ export type GateOutcome =
       resolveUrl?: string;
       resolveLabel?: string;
     }
-  // The named connections stay listed and deletable but never browsable; a
-  // request naming one is redirected (a data/API request gets a 402 JSON
-  // body `{ error, resolveUrl?, resolveLabel? }`).
+  // The named connections stay listed but never browsable; a request naming one is redirected, a data/API request gets a 402 JSON body.
   | {
       kind: "lock";
       connectionIds: string[];

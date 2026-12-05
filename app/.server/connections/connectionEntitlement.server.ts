@@ -5,10 +5,7 @@ import { UPGRADE_LABEL, UPGRADE_NOTE, upgradeUrlFor } from "~/utils/upgrade";
 
 export { UPGRADE_LABEL, UPGRADE_NOTE };
 
-/**
- * The refusal body: the message plus the call to action, the same shape a
- * plugin gate's deny serializes, so a UI renders both the same way.
- */
+/** The refusal body: message plus call to action, the same shape a plugin gate's deny serializes. */
 export function entitlementRefusal(organization: string): Response {
   const resolveUrl = upgradeUrlFor(organization, cytarioConfig.endpoints.portal);
   return new Response(
@@ -20,12 +17,7 @@ export function entitlementRefusal(organization: string): Response {
   );
 }
 
-/**
- * Whether the org's plan covers using this provider for private data. A public
- * provider is credential-less and needs no entitlement; an unknown reference is
- * left to the catalog validation that follows, which reports it as a field
- * error rather than a plan refusal.
- */
+/** Whether the org's plan covers this provider for private data; a public provider is credential-less and an unknown reference is left to the catalog validation that follows. */
 export function providerNeedsUpgrade(
   catalog: ProviderCatalog,
   providerConnectionId: string,
@@ -35,11 +27,7 @@ export function providerNeedsUpgrade(
   return !providerConnection.isPublic && providerConnection.entitled === false;
 }
 
-/**
- * Refuse a connection write whose target provider the org's plan does not
- * cover, once the submitted values parse and against the provider the write
- * would actually use.
- */
+/** Refuse a connection write whose target provider the org's plan does not cover, against the provider the write would actually use. */
 export function assertProviderEntitled(
   catalog: ProviderCatalog,
   providerConnectionId: string,
