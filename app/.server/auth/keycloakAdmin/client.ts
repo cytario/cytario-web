@@ -29,32 +29,51 @@ export class KeycloakAdminError extends Error {
 
 const adminApiBaseUrl = cytarioConfig.auth.baseUrl.replace("/realms/", "/admin/realms/");
 
+// Rate limiting and momentary Keycloak errors are the transient failure mode
+// of the shared realm under concurrent load.
+const TRANSIENT_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+function toAdminError(method: string, path: string, response: Response): KeycloakAdminError {
+  return new KeycloakAdminError(
+    response.status,
+    `Keycloak Admin API ${method} ${path} failed: ${response.status} ${response.statusText}`,
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function adminRequest(
   method: string,
   path: string,
   init: { body?: BodyInit; contentType?: string } = {},
 ): Promise<Response> {
-  const accessToken = await getAdminToken();
-
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${accessToken}`,
+    Authorization: `Bearer ${await getAdminToken()}`,
   };
   if (init.contentType) headers["Content-Type"] = init.contentType;
 
-  const response = await fetch(`${adminApiBaseUrl}${path}`, {
-    method,
-    headers,
-    body: init.body,
-  });
+  // Only idempotent GETs retry — a mutation may have taken effect before the
+  // failure, so its retry belongs to the caller.
+  const attempts = method === "GET" ? 3 : 1;
+  for (let attempt = 1; ; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch(`${adminApiBaseUrl}${path}`, { method, headers, body: init.body });
+    } catch (error) {
+      // fetch rejects with TypeError on network-level failures (DNS, reset, timeout)
+      if (attempt === attempts || !(error instanceof TypeError)) throw error;
+      await sleep(250 * 2 ** (attempt - 1));
+      continue;
+    }
 
-  if (!response.ok) {
-    throw new KeycloakAdminError(
-      response.status,
-      `Keycloak Admin API ${method} ${path} failed: ${response.status} ${response.statusText}`,
-    );
+    if (response.ok) return response;
+
+    const adminError = toAdminError(method, path, response);
+    if (attempt === attempts || !TRANSIENT_STATUSES.has(response.status)) throw adminError;
+    await sleep(250 * 2 ** (attempt - 1));
   }
-
-  return response;
 }
 
 // For callers holding their own narrow-permission service-account token (e.g.
