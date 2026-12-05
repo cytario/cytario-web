@@ -1,9 +1,10 @@
 import { Button, Checkbox } from "@cytario/design";
 import {
+  columnVisibilityFeature,
   createColumnHelper,
   flexRender,
-  getCoreRowModel,
-  useReactTable,
+  tableFeatures,
+  useTable,
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -28,6 +29,10 @@ const isWkt = (value: unknown): value is string => {
 const RIGHT_ALIGNED_COLUMNS = new Set(["object", "x", "y"]);
 const PAGE_SIZE = 100;
 const ROW_HEIGHT = 48;
+
+const features = tableFeatures({
+  columnVisibilityFeature,
+});
 
 export const DataGrid = ({ resourceId }: { resourceId: string }) => {
   const [columns, setColumns] = useState<ParquetColumn[]>([]);
@@ -80,7 +85,7 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
     }
   }, [resourceId, rows.length, isFetchingMore, hasMore]);
 
-  const columnHelper = createColumnHelper<Record<string, unknown>>();
+  const columnHelper = createColumnHelper<typeof features, Record<string, unknown>>();
 
   const tableColumns = useMemo(
     () => [
@@ -112,11 +117,10 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
     [columns, columnHelper],
   );
 
-  // eslint-disable-next-line react-hooks/incompatible-library
-  const table = useReactTable({
+  const table = useTable({
+    features,
     data: rows,
     columns: tableColumns,
-    getCoreRowModel: getCoreRowModel(),
   });
 
   const { rows: tableRows } = table.getRowModel();
