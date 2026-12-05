@@ -220,6 +220,7 @@ export default function ObjectsRoute() {
   } = useLoaderData<typeof clientLoader>();
   const { toast } = useToast();
   const revalidator = useRevalidator();
+  const revalidate = revalidator.revalidate;
   const orgPathFor = useOrgPath();
 
   const signingRegion = useConnectionsStore(
@@ -249,9 +250,9 @@ export default function ObjectsRoute() {
     : undefined;
 
   useEffect(() => {
-    const unregister = setUploadRevalidator(() => revalidator.revalidate());
+    const unregister = setUploadRevalidator(() => revalidate());
     return unregister;
-  }, [revalidator]);
+  }, [revalidate]);
 
   useRecordRecentView(resourceId, { connectionId, pathName: urlPath, name, isSingleFile });
 
