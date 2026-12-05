@@ -291,6 +291,11 @@ describe("POST /api/v1/:org/storage/uploads (begin)", () => {
     expect(response.status).toBe(400);
   });
 
+  test("control characters in objectPath fail validation", async () => {
+    const response = await beginAction(buildArgs(beginBody({ objectPath: "folder/file\ntiff" })));
+    expect(response.status).toBe(400);
+  });
+
   test("traversal in objectPath is rejected", async () => {
     seedWritableConnection();
     const response = await beginAction(buildArgs(beginBody({ objectPath: "../escape/file.tiff" })));

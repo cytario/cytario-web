@@ -17,7 +17,7 @@ import {
   resolveWritableUploadConnection,
 } from "~/.server/storage/uploadAuthorization";
 import { sweepStaleUploadSessions } from "~/.server/storage/uploadCleanup";
-import { ConnectionPrefixError, resolveConnectionPrefix } from "~/utils/pathUtils";
+import { ConnectionPrefixError, prefixSchema, resolveConnectionPrefix } from "~/utils/pathUtils";
 
 const label = createLabel("uploads", "cyan");
 
@@ -25,7 +25,7 @@ export const middleware = [authMiddleware];
 
 const beginUploadSchema = z.object({
   connectionId: z.string().min(1),
-  objectPath: z.string().min(1).max(1024),
+  objectPath: prefixSchema,
   contentType: z.string().min(1).max(255),
   size: z.number().int().positive(),
 });

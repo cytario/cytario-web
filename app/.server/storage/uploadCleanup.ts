@@ -8,11 +8,11 @@ const SWEEP_BATCH_LIMIT = 100;
 
 /** The stale-PENDING sweep is rate-limited per org via this module state. */
 const SWEEP_MIN_INTERVAL_MS = 5 * 60 * 1000;
-let lastSweepAt = 0;
+const lastSweepAtByOrg = new Map<string, number>();
 
 /** Test-only: resets the module-level sweep rate limit. */
 export const __resetUploadSweepRateLimit = (): void => {
-  lastSweepAt = 0;
+  lastSweepAtByOrg.clear();
 };
 
 export interface UploadSweepDeps {
@@ -51,8 +51,8 @@ export async function sweepStaleUploadSessions(
   deps: UploadSweepDeps = defaultDeps,
 ): Promise<number> {
   const current = deps.now().getTime();
-  if (current - lastSweepAt < SWEEP_MIN_INTERVAL_MS) return 0;
-  lastSweepAt = current;
+  if (current - (lastSweepAtByOrg.get(organization) ?? 0) < SWEEP_MIN_INTERVAL_MS) return 0;
+  lastSweepAtByOrg.set(organization, current);
 
   const ids = await deps.findStalePendingIds(
     organization,
