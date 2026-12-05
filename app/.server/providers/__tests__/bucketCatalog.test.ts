@@ -123,6 +123,17 @@ describe("getBucketCatalog (portal build)", () => {
     await expect(getBucketCatalogForService("acme")).rejects.toThrow(/CONNECTIONS_API_SECRET/);
   });
 
+  test("an empty user token never reaches the service path (no secret header, no service fetch)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(CATALOG),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBucketCatalog("acme", "")).rejects.toThrow(/user token/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   test("a failure fast-fails within the backoff window without another round-trip", async () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error("ECONNREFUSED"));
     vi.stubGlobal("fetch", fetchMock);

@@ -24,7 +24,7 @@ afterEach(() => {
 
 function setup(
   results: Array<Promise<FakeCatalog> | (() => Promise<FakeCatalog>)>,
-  keyFor = (organization: string) => `portal:${organization}`,
+  keyFor = (organization: string, mode: string) => `portal-${mode}:${organization}`,
 ) {
   const fetchCatalog = vi.fn();
   for (const result of results) {
@@ -42,7 +42,7 @@ describe("createCatalogCache", () => {
     const { cache, fetchCatalog } = setup([Promise.resolve({ label: "first" })]);
 
     await expect(cache.get("acme")).resolves.toEqual({ label: "first" });
-    expect(fetchCatalog).toHaveBeenCalledWith("acme", undefined);
+    expect(fetchCatalog).toHaveBeenCalledWith("acme", "user", undefined);
     expect(fetchCatalog).toHaveBeenCalledTimes(1);
   });
 
@@ -106,7 +106,7 @@ describe("createCatalogCache", () => {
     const { cache, fetchCatalog } = setup([Promise.resolve({ label: "first" })]);
 
     await cache.get("acme", "token-abc");
-    expect(fetchCatalog).toHaveBeenCalledWith("acme", "token-abc");
+    expect(fetchCatalog).toHaveBeenCalledWith("acme", "user", "token-abc");
   });
 
   test("fast-fails within the backoff window without refetching", async () => {
@@ -157,8 +157,8 @@ describe("createCatalogCache", () => {
     await cache.get("acme");
     await cache.get("globex");
     expect(fetchCatalog).toHaveBeenCalledTimes(2);
-    expect(fetchCatalog).toHaveBeenNthCalledWith(1, "acme", undefined);
-    expect(fetchCatalog).toHaveBeenNthCalledWith(2, "globex", undefined);
+    expect(fetchCatalog).toHaveBeenNthCalledWith(1, "acme", "user", undefined);
+    expect(fetchCatalog).toHaveBeenNthCalledWith(2, "globex", "user", undefined);
   });
 
   test("the key builder decides the cache key (OSS vs portal)", async () => {
@@ -195,7 +195,7 @@ describe("createCatalogCache", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await cache.get("org-0");
     expect(fetchCatalog).toHaveBeenCalledTimes(102);
-    expect(fetchCatalog).toHaveBeenLastCalledWith("org-0", undefined);
+    expect(fetchCatalog).toHaveBeenLastCalledWith("org-0", "user", undefined);
   });
 });
 

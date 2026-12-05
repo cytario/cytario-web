@@ -30,6 +30,16 @@ export class PortalLookupUnauthorizedError extends Error {
   }
 }
 
+/** The user-mode portal lookup requires a non-empty token — an empty one must
+ * fail closed rather than degrade to the service path (org resolved by alias,
+ * membership check skipped). */
+export class PortalUserTokenRequiredError extends Error {
+  constructor() {
+    super("The provider catalog requires a user token for this lookup.");
+    this.name = "PortalUserTokenRequiredError";
+  }
+}
+
 export const BUILTIN_PUBLIC_PROVIDER_ID = "public-datasets";
 const BUILTIN_PUBLIC_PROVIDER_NAME = "Public";
 
@@ -65,18 +75,17 @@ function withBuiltinPublicProvider(catalog: ProviderCatalog): ProviderCatalog {
 // memoized (backoff) so an outage fails fast instead of round-tripping the
 // portal per request.
 export const providerCatalogCache = createCatalogCache<ProviderCatalog>(
-  async (organization, accessToken) =>
+  async (organization, mode, accessToken) =>
     withBuiltinPublicProvider(
       cytarioConfig.providers.source === "portal"
-        ? await fetchPortalCatalog(organization, accessToken)
+        ? await fetchPortalCatalog(organization, mode, accessToken)
         : await loadOssCatalog(),
     ),
-  (organization, accessToken) =>
-    cytarioConfig.providers.source === "portal"
-      ? accessToken
-        ? `portal:${organization}`
-        : `portal-svc:${organization}`
-      : "oss",
+  // `portal:<org>` is shared across the tokens of one org within the burst
+  // window; the portal's per-org membership check (authMiddleware's validated
+  // org) is the boundary that makes sharing safe.
+  (organization, mode) =>
+    cytarioConfig.providers.source === "portal" ? `portal-${mode}:${organization}` : "oss",
   (error) => error instanceof PortalLookupUnauthorizedError,
 );
 
@@ -84,6 +93,9 @@ export async function getProviderCatalog(
   organization: string,
   accessToken: string,
 ): Promise<ProviderCatalog> {
+  if (cytarioConfig.providers.source === "portal" && !accessToken) {
+    throw new PortalUserTokenRequiredError();
+  }
   return providerCatalogCache.get(organization, accessToken);
 }
 
@@ -91,22 +103,18 @@ export async function getProviderCatalog(
  * its database, trusting the connections-API secret — no user bearer, so it
  * also serves callers holding no user token. */
 export async function getProviderCatalogForService(organization: string): Promise<ProviderCatalog> {
-  return providerCatalogCache.get(organization);
+  return providerCatalogCache.getForService(organization);
 }
 
 async function fetchPortalCatalog(
   organization: string,
+  mode: "user" | "service",
   accessToken?: string,
 ): Promise<ProviderCatalog> {
   const { portalInternalUrl, lookupSecret, connectionsApiSecret } = cytarioConfig.providers;
   if (!portalInternalUrl || !lookupSecret) {
     throw new Error(
       "Provider lookup is misconfigured: PORTAL_INTERNAL_URL and PROVIDERS_LOOKUP_SECRET are required in an admin-portal build.",
-    );
-  }
-  if (!accessToken && !connectionsApiSecret) {
-    throw new Error(
-      "Service-authenticated provider lookup is misconfigured: CONNECTIONS_API_SECRET is required when no user token is presented.",
     );
   }
 
@@ -116,10 +124,16 @@ async function fetchPortalCatalog(
   const headers: Record<string, string> = {
     [PROVIDERS_LOOKUP_HEADER]: lookupSecret,
   };
-  if (accessToken) {
+  if (mode === "user") {
+    if (!accessToken) throw new PortalUserTokenRequiredError();
     headers["Authorization"] = `Bearer ${accessToken}`;
   } else {
-    headers[CONNECTIONS_API_SECRET_HEADER] = connectionsApiSecret!;
+    if (!connectionsApiSecret) {
+      throw new Error(
+        "Service-authenticated provider lookup is misconfigured: CONNECTIONS_API_SECRET is required when no user token is presented.",
+      );
+    }
+    headers[CONNECTIONS_API_SECRET_HEADER] = connectionsApiSecret;
   }
 
   let response: Response;
@@ -140,7 +154,7 @@ async function fetchPortalCatalog(
     // The portal refusing a USER token — often a session minted before the org
     // existed — heals on the next request, so the cache never pins it. A
     // service-auth 401 is a bad secret and fails fast like any other fault.
-    if (response.status === 401 && accessToken) {
+    if (response.status === 401 && mode === "user") {
       throw new PortalLookupUnauthorizedError();
     }
     throw new Error(

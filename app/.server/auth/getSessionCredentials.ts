@@ -219,8 +219,8 @@ export const getAllSessionCredentials = async (
   const storedCredentials = orgCredentials(sessionData.credentials, organization);
 
   // The portal's exchange rejects the multi-membership session token; without
-  // the narrow token the portal would skip the membership check, so both
-  // lookups fail closed on it instead.
+  // the narrow token the portal would skip its membership check, so the
+  // catalog lookups are skipped entirely and every connection fails closed.
   const portalAccessToken = await (async () => {
     if (!organization || cytarioConfig.providers.source !== "portal") return undefined;
     try {
@@ -230,22 +230,27 @@ export const getAllSessionCredentials = async (
         sessionData.authTokens.accessToken,
       );
     } catch (error) {
-      console.warn(`${label} Portal token exchange failed, credentials fail closed:`, error);
+      console.warn(`${label} Portal token exchange failed, skipping the catalog lookups:`, error);
       return undefined;
     }
   })();
-  const portalCatalogToken = portalAccessToken ?? "";
 
   let catalog: ProviderCatalog | undefined;
   let catalogError: string | undefined;
-  try {
-    catalog = await getProviderCatalog(organization, portalCatalogToken);
-  } catch (error) {
+  const portalSource = cytarioConfig.providers.source === "portal";
+  if (portalAccessToken || !portalSource) {
+    try {
+      catalog = await getProviderCatalog(organization, portalAccessToken ?? "");
+    } catch (error) {
+      catalogError =
+        error instanceof Error
+          ? error.message
+          : "The connection to the admin portal is unavailable right now.";
+      console.warn(`${label} Provider catalog lookup failed: ${catalogError}`);
+    }
+  } else {
     catalogError =
-      error instanceof Error
-        ? error.message
-        : "The connection to the admin portal is unavailable right now.";
-    console.warn(`${label} Provider catalog lookup failed: ${catalogError}`);
+      "The connection to the admin portal is unavailable right now. Try again shortly.";
   }
 
   // A bucket can live in a different region than its provider connection's

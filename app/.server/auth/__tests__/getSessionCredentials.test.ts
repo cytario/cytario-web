@@ -697,9 +697,17 @@ describe("getAllSessionCredentials", () => {
       new Error("Organization token exchange rejected: 400 Bad Request"),
     );
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.mocked(getProviderCatalog).mockRejectedValue(
-      new Error("The connection to the admin portal is unavailable right now."),
-    );
+    // The real catalog implementation, only fetch stubbed: a regression that
+    // passed the empty token through would hit the service path, not this skip.
+    const realCatalogModule = await vi.importActual<
+      typeof import("~/.server/providers/providerCatalog.server")
+    >("~/.server/providers/providerCatalog.server");
+    vi.mocked(getProviderCatalog).mockImplementation(realCatalogModule.getProviderCatalog);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ providerConnections: [], providerRoles: [] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
 
     try {
       const result = await getAllSessionCredentials(
@@ -709,15 +717,17 @@ describe("getAllSessionCredentials", () => {
         "org1",
       );
 
-      // Without the narrow token the portal would skip its membership check, so
-      // the catalog call carries the empty token (user mode, refused) and the
-      // mint never starts.
-      expect(getProviderCatalog).toHaveBeenCalledWith("org1", "");
+      // Without the narrow token the portal would skip its membership check,
+      // so no catalog call runs at all — neither the token path nor the
+      // service path.
+      expect(getProviderCatalog).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
       expect(getBucketCatalog).not.toHaveBeenCalled();
       expect(result.errors["conn-a"]).toMatch(/unavailable/i);
       expect(mockSend).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 
