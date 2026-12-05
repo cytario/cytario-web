@@ -19,7 +19,7 @@ function requireRequestData() {
   return data;
 }
 
-function resolveComputeRole(
+export function resolveComputeRole(
   catalog: ProviderCatalog,
   providerId?: string,
 ): {
@@ -34,6 +34,16 @@ function resolveComputeRole(
       providerId
         ? `Compute provider "${providerId}" is not a connected provider of this organization`
         : "No connected compute provider found in the provider catalog",
+    );
+  }
+  // A compute provider is layered on a private storage connection, so a
+  // plan that withdrew that connection's entitlement must not mint under it.
+  const backingConnection = catalog.providerConnections.find(
+    (c) => c.id === computeProvider.providerConnectionId,
+  );
+  if (backingConnection && backingConnection.entitled === false) {
+    throw new Error(
+      "Analysis needs a paid plan — this organization's compute resources are not covered by its plan.",
     );
   }
   const computeRole = catalog.computeRoles.find((r) => r.computeProviderId === computeProvider.id);
