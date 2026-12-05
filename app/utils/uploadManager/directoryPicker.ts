@@ -7,7 +7,7 @@ export interface CollectFilesOptions {
   directory: boolean;
 }
 
-import { hasCompanionDirectory, isLeafDirectoryPath } from "~/utils/leafDirectory";
+import { hasCompanionDirectory, isLeafDirectory } from "~/utils/leafDirectory";
 
 const JUNK_EXACT_NAMES = new Set([".ds_store", "desktop.ini", "thumbs.db"]);
 
@@ -39,7 +39,8 @@ export function isJunkPath(objectPath: string): boolean {
   if (name.startsWith("._") || name.startsWith("~$")) return true;
   if (lowerName.endsWith(".tmp")) return true;
   if (segments.some((segment) => segment.toLowerCase() === "__macosx")) return true;
-  if (isLeafDirectoryPath(objectPath)) return true;
+  if (segments.slice(0, -1).some((segment) => segment !== "" && isLeafDirectory(segment)))
+    return true;
   return segments.slice(0, -1).some((segment) => segment !== "" && hasCompanionDirectory(segment));
 }
 

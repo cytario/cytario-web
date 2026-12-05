@@ -37,6 +37,12 @@ describe("isJunkPath", () => {
   test("filters paths through leaf-directory bundle names", () => {
     expect(isJunkPath("scan.vsi/slide.dat")).toBe(true);
     expect(isJunkPath("folder/scan.mrxs/tile.bin")).toBe(true);
+    expect(isJunkPath("folder/scan.zarr/inner.dat")).toBe(true);
+  });
+
+  test("keeps a bare leaf-named file pick (the last segment is the filename)", () => {
+    expect(isJunkPath("archive.zarr")).toBe(false);
+    expect(isJunkPath("lab/slide.vsi")).toBe(false);
   });
 
   test("keeps real payloads", () => {
