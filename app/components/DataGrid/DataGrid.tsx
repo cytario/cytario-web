@@ -1,231 +1,609 @@
-import { Button, Checkbox } from "@cytario/design";
+import { Banner, Button, Icon } from "@cytario/design";
+import { filesize } from "filesize";
 import {
-  columnVisibilityFeature,
-  createColumnHelper,
-  flexRender,
-  tableFeatures,
-  useTable,
-} from "@tanstack/react-table";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 
-import { getParquetRows } from "./getParquetRows";
-import { getParquetSchema, ParquetColumn } from "./getParquetSchema";
-import { GeometrySvg } from "../GeometrySvg";
+import { DataGridTable } from "./DataGridTable";
+import { formatCellValue } from "./formatCellValue";
+import { getParquetTopLevelSchema } from "./getParquetSchema";
+import type { ParquetColumn } from "./getParquetSchema";
+import {
+  getGridSchema,
+  materializeDataset,
+  readDatasetPage,
+  readQueryPage,
+  resolveDataset,
+  runGridQuery,
+} from "./gridConnection";
+import type { DatasetRef } from "./gridConnection";
+import {
+  classifyStatement,
+  describeQueryError,
+  nextSort,
+  normalizeFilters,
+  queryStateKey,
+} from "./gridQuery";
+import type { GridFilter, GridSort } from "./gridQuery";
+import { SqlInput } from "./SqlInput";
 import { LoaderView } from "../Loader/LoaderView";
 import { useModal } from "~/hooks/useModal";
-import { select } from "~/utils/connectionsStore/selectors";
-import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
 import { getFileType } from "~/utils/fileType";
-import { wktToGeometry } from "~/utils/geometry";
 import { parseResourceId } from "~/utils/resourceId";
 
-const isWkt = (value: unknown): value is string => {
-  if (typeof value !== "string") return false;
-  const upper = value.trim().toUpperCase();
-  return upper.startsWith("POLYGON") || upper.startsWith("MULTIPOLYGON");
+const PAGE_SIZE = 100;
+const FILTER_DEBOUNCE_MS = 350;
+
+interface DatasetState {
+  columns: ParquetColumn[];
+  totalRows: number;
+  filteredRows: number;
+  fileSizeBytes: number | null;
+  rows: Record<string, unknown>[];
+}
+
+interface QueryState {
+  columns: ParquetColumn[];
+  rows: Record<string, unknown>[];
+  totalRows: number;
+  loadedPages: number;
+  /** Set when the result is a single scalar — shown as a summary line. */
+  scalarResult: string | null;
+}
+
+type GridState = {
+  status: "loading" | "ready" | "loadError";
+  loadError: string | null;
+  refetchError: string | null;
+  dataset: DatasetState | null;
+  query: QueryState | null;
+  queryError: { message: string; detail: string } | null;
+  isQueryRunning: boolean;
+  announcement: string;
 };
 
-const RIGHT_ALIGNED_COLUMNS = new Set(["object", "x", "y"]);
-const PAGE_SIZE = 100;
-const ROW_HEIGHT = 48;
+type GridAction =
+  | { type: "loadStart" }
+  | { type: "loadError"; message: string }
+  | {
+      type: "datasetLoaded";
+      columns: ParquetColumn[];
+      totalRows: number;
+      fileSizeBytes: number | null;
+    }
+  | { type: "pageLoaded"; rows: Record<string, unknown>[]; filteredRows: number; replace: boolean }
+  | { type: "refetchError"; message: string }
+  | { type: "clearRefetchError" }
+  | { type: "announce"; message: string }
+  | { type: "queryStart" }
+  | { type: "queryFailed"; message: string; detail: string }
+  | {
+      type: "queryLoaded";
+      columns: ParquetColumn[];
+      rows: Record<string, unknown>[];
+      totalRows: number;
+      scalarResult: string | null;
+    }
+  | { type: "queryPageLoaded"; rows: Record<string, unknown>[] }
+  | { type: "exitQuery" };
 
-const features = tableFeatures({
-  columnVisibilityFeature,
-});
+const initialState: GridState = {
+  status: "loading",
+  loadError: null,
+  refetchError: null,
+  dataset: null,
+  query: null,
+  queryError: null,
+  isQueryRunning: false,
+  announcement: "",
+};
+
+function gridReducer(state: GridState, action: GridAction): GridState {
+  switch (action.type) {
+    case "loadStart":
+      return { ...state, status: "loading", loadError: null };
+    case "loadError":
+      return { ...state, status: "loadError", loadError: action.message };
+    case "datasetLoaded":
+      return {
+        ...state,
+        status: "ready",
+        loadError: null,
+        dataset: {
+          columns: action.columns,
+          totalRows: action.totalRows,
+          filteredRows: action.totalRows,
+          fileSizeBytes: action.fileSizeBytes,
+          rows: [],
+        },
+      };
+    case "pageLoaded":
+      if (!state.dataset) return state;
+      return {
+        ...state,
+        refetchError: null,
+        dataset: {
+          ...state.dataset,
+          rows: action.replace ? action.rows : [...state.dataset.rows, ...action.rows],
+          filteredRows: action.filteredRows,
+        },
+      };
+    case "refetchError":
+      return { ...state, refetchError: action.message };
+    case "clearRefetchError":
+      return { ...state, refetchError: null };
+    case "announce":
+      return { ...state, announcement: action.message };
+    case "queryStart":
+      return { ...state, isQueryRunning: true, queryError: null };
+    case "queryFailed":
+      return {
+        ...state,
+        isQueryRunning: false,
+        queryError: { message: action.message, detail: action.detail },
+      };
+    case "queryLoaded":
+      return {
+        ...state,
+        isQueryRunning: false,
+        queryError: null,
+        query: {
+          columns: action.columns,
+          rows: action.rows,
+          totalRows: action.totalRows,
+          loadedPages: 1,
+          scalarResult: action.scalarResult,
+        },
+      };
+    case "queryPageLoaded":
+      if (!state.query) return state;
+      return {
+        ...state,
+        query: {
+          ...state.query,
+          rows: [...state.query.rows, ...action.rows],
+          loadedPages: state.query.loadedPages + 1,
+        },
+      };
+    case "exitQuery":
+      return { ...state, query: null, queryError: null };
+    default:
+      return state;
+  }
+}
+
+const isComplexType = (type: string) =>
+  /^(STRUCT|LIST|MAP|UNION)/i.test(type.trim()) || type.trim().endsWith("[]");
+
+/** A single scalar value renders as a summary line, not a one-cell table. */
+function scalarResult(columns: ParquetColumn[], rows: Record<string, unknown>[]) {
+  if (columns.length !== 1 || rows.length !== 1) return null;
+  const [column] = columns;
+  if (isComplexType(column.type)) return null;
+  const value = rows[0][column.name];
+  if (value === null || value === undefined) return "(no value)";
+  // Aggregates are usually counts, which read better grouped.
+  if (typeof value === "bigint") return value.toLocaleString("en-US");
+  if (typeof value === "number" && Number.isInteger(value)) return value.toLocaleString("en-US");
+  return formatCellValue(value);
+}
+
+const formatCount = (value: number) => value.toLocaleString("en-US");
+
+function rangeLabel(filteredRows: number, loadedRows: number, totalRows: number) {
+  if (filteredRows === 0) return `No matching rows (of ${formatCount(totalRows)})`;
+  const shown = Math.min(loadedRows, filteredRows);
+  const suffix = filteredRows === totalRows ? "" : ` (of ${formatCount(totalRows)} in the file)`;
+  return `Showing 1–${formatCount(shown)} of ${formatCount(filteredRows)} rows${suffix}`;
+}
 
 export const DataGrid = ({ resourceId }: { resourceId: string }) => {
-  const [columns, setColumns] = useState<ParquetColumn[]>([]);
-  const [rows, setRows] = useState<Record<string, unknown>[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(true);
-  const [isFetchingMore, setIsFetchingMore] = useState(false);
+  const [state, dispatch] = useReducer(gridReducer, initialState);
+  const [sort, setSort] = useState<GridSort | null>(null);
+  const [pendingFilters, setPendingFilters] = useState<Record<string, GridFilter>>({});
+  const [appliedFilters, setAppliedFilters] = useState<Record<string, GridFilter>>({});
+  const [queryText, setQueryText] = useState("");
+  const [isSqlOpen, setIsSqlOpen] = useState(false);
+  const [isPending, startTransition] = useTransition();
 
-  const containerRef = useRef<HTMLDivElement>(null);
-  const { connectionId } = parseResourceId(resourceId);
-  const connectionConfig = useConnectionsStore(select.connectionConfig(connectionId));
   const { openModal } = useModal();
   const isCsv = getFileType(resourceId) === "CSV";
 
+  const datasetRef = useRef<DatasetRef | null>(null);
+  const epochRef = useRef(0);
+  const activeFilterCount = Object.keys(appliedFilters).length;
+
+  // Typing in a filter menu is debounced; sorting applies on click. Comparing
+  // the serialized value (not identity) makes clearing every filter a real
+  // change — `{}` is a new object each time.
+  const filtersKey = JSON.stringify(pendingFilters);
+  const appliedFiltersKey = JSON.stringify(appliedFilters);
   useEffect(() => {
-    if (!connectionConfig) return;
+    if (filtersKey === appliedFiltersKey) return;
+    const timeout = setTimeout(
+      () => setAppliedFilters(JSON.parse(filtersKey) as Record<string, GridFilter>),
+      FILTER_DEBOUNCE_MS,
+    );
+    return () => clearTimeout(timeout);
+  }, [filtersKey, appliedFiltersKey]);
 
-    const fetchData = async () => {
+  const stateKey = useMemo(() => queryStateKey(sort, appliedFilters), [sort, appliedFilters]);
+
+  const loadDataset = useCallback(
+    async (isInitial: boolean) => {
+      const epoch = ++epochRef.current;
+      const dataset = datasetRef.current;
+      if (!dataset) return;
+
       try {
-        const [schema, data] = await Promise.all([
-          getParquetSchema(resourceId),
-          getParquetRows(resourceId, PAGE_SIZE, 0),
-        ]);
-        setColumns(schema);
-        setRows(data);
-        setHasMore(data.length === PAGE_SIZE);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to fetch data");
-      } finally {
-        setLoading(false);
+        const filteredRows = await materializeDataset(
+          dataset,
+          { filters: normalizeFilters(appliedFilters), sort, createView: true },
+          stateKey,
+        );
+        if (epoch !== epochRef.current) return;
+
+        const page = await readDatasetPage(dataset, 0, PAGE_SIZE);
+        if (epoch !== epochRef.current) return;
+
+        startTransition(() => {
+          dispatch({ type: "pageLoaded", rows: page.rows, filteredRows, replace: true });
+        });
+
+        const sorted = sort
+          ? `Sorted by ${sort.columnId}, ${sort.direction === "asc" ? "ascending" : "descending"}. `
+          : "";
+        const filtered =
+          Object.keys(appliedFilters).length > 0
+            ? `Filtered to ${formatCount(filteredRows)} rows.`
+            : `${formatCount(filteredRows)} rows.`;
+        dispatch({ type: "announce", message: `${sorted}${filtered}` });
+      } catch (error) {
+        if (epoch !== epochRef.current) return;
+        const message = error instanceof Error ? error.message : "Failed to read the dataset";
+        if (isInitial) dispatch({ type: "loadError", message });
+        else dispatch({ type: "refetchError", message });
       }
-    };
-
-    fetchData();
-  }, [resourceId, connectionConfig]);
-
-  const fetchMore = useCallback(async () => {
-    if (isFetchingMore || !hasMore) return;
-
-    setIsFetchingMore(true);
-    try {
-      const newRows = await getParquetRows(resourceId, PAGE_SIZE, rows.length);
-      setRows((prev) => [...prev, ...newRows]);
-      setHasMore(newRows.length === PAGE_SIZE);
-    } catch (err) {
-      console.error("Failed to fetch more rows:", err);
-    } finally {
-      setIsFetchingMore(false);
-    }
-  }, [resourceId, rows.length, isFetchingMore, hasMore]);
-
-  const columnHelper = createColumnHelper<typeof features, Record<string, unknown>>();
-
-  const tableColumns = useMemo(
-    () => [
-      columnHelper.display({
-        id: "#",
-        header: "#",
-        cell: (info) => info.row.index + 1,
-      }),
-      ...columns.map((col) =>
-        columnHelper.accessor((row) => row[col.name], {
-          id: col.name,
-          header: col.name.replace(/^marker_positive_/, ""),
-          cell: (info) => {
-            const value = info.getValue();
-            if (value === null || value === undefined) {
-              return <span className="text-muted-foreground italic">null</span>;
-            }
-            if (typeof value === "boolean") {
-              return <Checkbox isSelected={value} isDisabled />;
-            }
-            if (isWkt(value)) {
-              return <GeometrySvg geometry={wktToGeometry(value)} />;
-            }
-            return String(value);
-          },
-        }),
-      ),
-    ],
-    [columns, columnHelper],
+    },
+    [appliedFilters, sort, stateKey],
   );
 
-  const table = useTable({
-    features,
-    data: rows,
-    columns: tableColumns,
-  });
-
-  const { rows: tableRows } = table.getRowModel();
-  const columnCount = tableColumns.length;
-
-  const gridTemplateColumns = `48px repeat(${columnCount - 1}, minmax(48px, 1fr))`;
-
-  const virtualizer = useVirtualizer({
-    count: tableRows.length,
-    getScrollElement: () => containerRef.current,
-    estimateSize: () => ROW_HEIGHT,
-    overscan: 10,
-  });
-
-  const virtualItems = virtualizer.getVirtualItems();
+  const openDataset = useCallback(async () => {
+    dispatch({ type: "loadStart" });
+    try {
+      const dataset = resolveDataset(resourceId);
+      const schema = await getParquetTopLevelSchema(resourceId);
+      const gridSchema = await getGridSchema(dataset);
+      datasetRef.current = dataset;
+      dispatch({
+        type: "datasetLoaded",
+        columns: schema,
+        totalRows: gridSchema.totalRows,
+        fileSizeBytes: gridSchema.fileSizeBytes,
+      });
+    } catch (error) {
+      datasetRef.current = null;
+      dispatch({
+        type: "loadError",
+        message: error instanceof Error ? error.message : "Failed to fetch data",
+      });
+    }
+  }, [resourceId]);
 
   useEffect(() => {
-    const lastItem = virtualItems[virtualItems.length - 1];
+    void openDataset();
+  }, [openDataset]);
 
-    if (!lastItem) return;
+  const isReady = state.status === "ready";
+  useEffect(() => {
+    if (!isReady || !datasetRef.current) return;
+    void loadDataset(false);
+  }, [isReady, loadDataset]);
 
-    if (lastItem.index >= tableRows.length - 10 && hasMore && !isFetchingMore) {
-      fetchMore();
+  const loadMore = useCallback(async () => {
+    const dataset = datasetRef.current;
+    if (!dataset) return;
+    const epoch = epochRef.current;
+
+    if (state.query) {
+      if (state.query.loadedPages * PAGE_SIZE >= state.query.totalRows) return;
+      const page = await readQueryPage(dataset, state.query.loadedPages * PAGE_SIZE, PAGE_SIZE);
+      if (epoch !== epochRef.current) return;
+      dispatch({ type: "queryPageLoaded", rows: page.rows });
+      return;
     }
-  }, [virtualItems, tableRows.length, hasMore, isFetchingMore, fetchMore]);
+    if (!state.dataset) return;
+    if (state.dataset.rows.length >= state.dataset.filteredRows) return;
 
-  if (loading) {
+    const page = await readDatasetPage(dataset, state.dataset.rows.length, PAGE_SIZE);
+    if (epoch !== epochRef.current) return;
+    dispatch({
+      type: "pageLoaded",
+      rows: page.rows,
+      filteredRows: state.dataset.filteredRows,
+      replace: false,
+    });
+  }, [state.dataset, state.query]);
+
+  const runQuery = useCallback(async () => {
+    const dataset = datasetRef.current;
+    if (!dataset || state.isQueryRunning) return;
+
+    const classification = classifyStatement(queryText);
+    if (!classification.ok) {
+      dispatch({
+        type: "queryFailed",
+        message: classification.reason,
+        detail: classification.reason,
+      });
+      return;
+    }
+
+    const epoch = ++epochRef.current;
+    dispatch({ type: "queryStart" });
+
+    try {
+      const result = await runGridQuery(dataset, classification.sql, PAGE_SIZE);
+      if (epoch !== epochRef.current) return;
+
+      const scalar = scalarResult(result.columns, result.rows);
+      startTransition(() => {
+        dispatch({
+          type: "queryLoaded",
+          columns: result.columns,
+          rows: result.rows,
+          totalRows: result.totalRows,
+          scalarResult: scalar,
+        });
+      });
+      dispatch({
+        type: "announce",
+        message: `Query returned ${formatCount(result.totalRows)} rows.`,
+      });
+    } catch (error) {
+      if (epoch !== epochRef.current) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      dispatch({
+        type: "queryFailed",
+        message: describeQueryError(detail, state.dataset?.columns ?? []),
+        detail,
+      });
+    }
+  }, [queryText, state.isQueryRunning, state.dataset]);
+
+  const handleSort = useCallback((columnId: string) => {
+    setSort((current) => nextSort(current, columnId));
+  }, []);
+
+  const handleFilterChange = useCallback((columnId: string, filter: GridFilter | undefined) => {
+    setPendingFilters((current) => {
+      const next = { ...current };
+      if (filter) next[columnId] = filter;
+      else delete next[columnId];
+      return next;
+    });
+  }, []);
+
+  const clearAllFilters = useCallback(() => {
+    setPendingFilters({});
+  }, []);
+
+  if (state.status === "loading") {
     return <LoaderView label="Loading data…" />;
   }
 
-  if (error) {
-    return <div className="p-4 text-destructive">Error: {error}</div>;
+  if (state.status === "loadError" || !state.dataset) {
+    return (
+      <div className="flex flex-col items-start gap-3 p-4" role="alert">
+        <p className="text-destructive">Could not load this dataset: {state.loadError}</p>
+        <Button variant="secondary" iconLeft="RotateCw" onPress={() => void openDataset()}>
+          Retry
+        </Button>
+      </div>
+    );
   }
 
+  const { fileName } = parseResourceId(resourceId);
+  const query = state.query;
+  const isQueryMode = query !== null;
+  const visibleColumns = query ? query.columns : state.dataset.columns;
+  const visibleRows = query ? query.rows : state.dataset.rows;
+  const visibleTotal = query ? query.totalRows : state.dataset.filteredRows;
+  const isEmptyResult = visibleRows.length === 0 && !isPending;
+
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex h-full flex-col">
       {isCsv && (
-        <header className="flex items-center justify-between p-4 bg-warning-surface border-b border-warning-border text-warning-surface-foreground">
-          <div className="flex items-center gap-2">
-            <span className="text-sm">
-              CSV files are slow to query. Convert to Parquet for better performance.
-            </span>
-          </div>
+        <header className="flex items-center justify-between gap-2 border-b border-warning-border bg-warning-surface p-4 text-warning-surface-foreground">
+          <span className="text-sm">
+            CSV files are slow to query. Convert to Parquet for better performance.
+          </span>
           <Button onPress={() => openModal("convert-overlay", { source: resourceId })}>
             Convert to Parquet
           </Button>
         </header>
       )}
-      <div ref={containerRef} className="h-full overflow-auto">
-        <table className="min-w-full border-collapse text-sm">
-          <thead className="bg-muted sticky top-0 z-10">
-            {table.getHeaderGroups().map((headerGroup) => (
-              <tr key={headerGroup.id} className="grid" style={{ gridTemplateColumns }}>
-                {headerGroup.headers.map((header) => (
-                  <th
-                    key={header.id}
-                    className={`border-b border-border px-4 py-2 font-semibold ${
-                      RIGHT_ALIGNED_COLUMNS.has(header.id) ? "text-right" : "text-left"
-                    }`}
-                  >
-                    {header.isPlaceholder
-                      ? null
-                      : flexRender(header.column.columnDef.header, header.getContext())}
-                  </th>
-                ))}
-              </tr>
-            ))}
-          </thead>
-          <tbody
-            style={{
-              height: `${virtualizer.getTotalSize()}px`,
-              position: "relative",
-            }}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
+        <div className="flex flex-col">
+          <h2 className="text-sm font-semibold">{fileName}</h2>
+          <p className="text-xs text-muted-foreground">
+            {formatCount(state.dataset.totalRows)} rows · {visibleColumns.length} columns
+            {state.dataset.fileSizeBytes ? ` · ${filesize(state.dataset.fileSizeBytes)}` : ""}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <p className="text-xs text-muted-foreground">
+            {isQueryMode
+              ? `${formatCount(visibleTotal)} rows in the query result`
+              : rangeLabel(
+                  state.dataset.filteredRows,
+                  state.dataset.rows.length,
+                  state.dataset.totalRows,
+                )}
+          </p>
+          {!isQueryMode && Object.keys(pendingFilters).length > 0 && (
+            <Button variant="ghost" size="sm" iconLeft="FilterX" onPress={clearAllFilters}>
+              Clear all filters
+            </Button>
+          )}
+          {!isQueryMode && sort && (
+            <Button variant="ghost" size="sm" iconLeft="X" onPress={() => setSort(null)}>
+              Clear sorting
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <p role="status" aria-live="polite" className="sr-only">
+        {state.announcement}
+      </p>
+
+      {state.refetchError && (
+        <Banner
+          variant="warning"
+          title="Could not refresh this view"
+          className="m-2"
+          dismissible
+          onDismiss={() => dispatch({ type: "clearRefetchError" })}
+        >
+          <p className="text-sm">{state.refetchError}</p>
+          <p className="text-sm">The rows below are stale.</p>
+          <Button
+            variant="secondary"
+            size="sm"
+            onPress={() => void loadDataset(false)}
+            className="mt-2"
           >
-            {virtualItems.map((virtualRow) => {
-              const row = tableRows[virtualRow.index];
-              return (
-                <tr
-                  key={row.id}
-                  className="hover:bg-accent absolute w-full grid"
-                  style={{
-                    gridTemplateColumns,
-                    height: `${virtualRow.size}px`,
-                    transform: `translateY(${virtualRow.start}px)`,
-                  }}
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <td
-                      key={cell.id}
-                      className={`border-b border-border tabular-nums px-4 flex items-center ${
-                        RIGHT_ALIGNED_COLUMNS.has(cell.column.id) ? "justify-end" : ""
-                      }`}
-                    >
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
-                  ))}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {isFetchingMore && (
-          <div className="p-2 text-center text-muted-foreground">Loading more...</div>
+            Retry
+          </Button>
+        </Banner>
+      )}
+
+      {query && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted px-4 py-2">
+          <p className="text-sm">
+            {query.scalarResult !== null
+              ? `Result: ${query.scalarResult}`
+              : `Query result: ${formatCount(query.totalRows)} rows`}
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            iconLeft="RotateCcw"
+            onPress={() => dispatch({ type: "exitQuery" })}
+          >
+            Back to full dataset
+          </Button>
+        </div>
+      )}
+
+      {state.queryError && (
+        <div
+          role="alert"
+          className="m-2 rounded-md border border-destructive-border bg-destructive-surface p-3"
+        >
+          <p className="font-medium text-destructive-surface-foreground">
+            {state.queryError.message}
+          </p>
+          {state.queryError.detail !== state.queryError.message && (
+            <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">
+              {state.queryError.detail}
+            </pre>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            iconLeft="RefreshCw"
+            onPress={() => void runQuery()}
+            className="mt-2"
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1">
+        {isEmptyResult ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-muted-foreground">
+            <Icon icon="SearchX" size="lg" />
+            <p className="font-medium">
+              {isQueryMode ? "The query returned no rows" : "No rows to show"}
+            </p>
+            <p className="text-sm">
+              {isQueryMode
+                ? "Broaden the query and run it again."
+                : activeFilterCount > 0
+                  ? "No rows match the current filters."
+                  : "This dataset is empty."}
+            </p>
+          </div>
+        ) : (
+          <DataGridTable
+            columns={visibleColumns}
+            rows={visibleRows}
+            ariaLabel={isQueryMode ? "Query result" : "Dataset rows"}
+            sort={isQueryMode ? null : sort}
+            onSort={isQueryMode ? undefined : handleSort}
+            filters={isQueryMode ? undefined : pendingFilters}
+            onFilterChange={isQueryMode ? undefined : handleFilterChange}
+            hasMore={visibleRows.length < visibleTotal}
+            onLoadMore={() => void loadMore()}
+            isStale={isPending}
+            scrollResetKey={isQueryMode ? `query-${query.totalRows}` : stateKey}
+          />
         )}
       </div>
+
+      <section className="border-t border-border">
+        <button
+          type="button"
+          aria-expanded={isSqlOpen}
+          onClick={() => setIsSqlOpen((open) => !open)}
+          className="
+            flex w-full items-center justify-between gap-2 px-4 py-2 text-sm font-medium
+            hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring
+          "
+        >
+          Query this dataset (SQL)
+          <Icon icon={isSqlOpen ? "ChevronDown" : "ChevronRight"} size="sm" />
+        </button>
+        {isSqlOpen && (
+          <div className="flex flex-col gap-2 px-4 pb-4">
+            <SqlInput
+              value={queryText}
+              onChange={setQueryText}
+              onRun={() => void runQuery()}
+              isRunning={state.isQueryRunning}
+              hasError={state.queryError !== null}
+              errorMessageId={state.queryError ? "grid-query-error" : undefined}
+            />
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                onPress={() => void runQuery()}
+                isDisabled={state.isQueryRunning || queryText.trim() === ""}
+              >
+                {state.isQueryRunning ? "Running…" : "Run Query"}
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                The loaded file is available as <code className="font-mono">data</code>.
+              </p>
+            </div>
+            {state.queryError && (
+              <p id="grid-query-error" role="alert" className="text-sm text-destructive">
+                {state.queryError.message}
+              </p>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

@@ -113,7 +113,20 @@ export function buildWhereClause(filters: ColumnFilter[]): string {
   return predicates.length ? `WHERE ${predicates.join(" AND ")}` : "";
 }
 
-/** `ORDER BY …` with an escaped identifier and an explicit NULLS LAST. */
+/** Map-shaped filter state (column → filter) to the ordered builder input. */
+export function normalizeFilters(filters: Record<string, GridFilter>): ColumnFilter[] {
+  return Object.entries(filters).map(([column, filter]) => ({ column, filter }));
+}
+
+/** Stable identity for a sort/filter state, used to cache the materialization. */
+export function queryStateKey(sort: GridSort | null, filters: Record<string, GridFilter>): string {
+  const normalized = normalizeFilters(filters)
+    .map(({ column, filter }) => [column, filter])
+    .sort(([left], [right]) => String(left).localeCompare(String(right)));
+  return JSON.stringify([sort, normalized]);
+}
+
+/** `"col" ASC NULLS LAST` — the ordering terms without the `ORDER BY` keyword. */
 export function orderByKeys(sort: GridSort): string {
   const direction = sort.direction === "desc" ? "DESC" : "ASC";
   return `${escapeSqlIdentifier(sort.columnId)} ${direction} NULLS LAST`;
@@ -153,9 +166,9 @@ export function buildDatasetMaterializationSql({
   const content = ["SELECT *", `FROM ${sourceSql}`, buildWhereClause(filters)]
     .filter(Boolean)
     .join(" ");
-  // The window's own ORDER BY takes the sort key directly: it is guaranteed to
-  // preserve the requested order, unlike relying on the subquery's ORDER BY.
-  const windowOrder = sort ? ` (${orderByKeys(sort)})` : " ()";
+  // The window's own ORDER BY is what fixes the rank: a subquery ORDER BY is
+  // not guaranteed to survive the projection.
+  const windowOrder = sort ? ` (${buildOrderByClause(sort)})` : " ()";
   const statements = [
     createView
       ? `CREATE OR REPLACE TEMP VIEW ${DATASET_RELATION} AS SELECT * FROM ${sourceSql}`

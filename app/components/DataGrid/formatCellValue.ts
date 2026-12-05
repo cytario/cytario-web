@@ -59,7 +59,5 @@ export function formatCellValue(value: unknown): string {
 
 /** True when a value looks like a WKT polygon, for the geometry cell renderer. */
 export function isWktPolygon(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  const head = value.trimStart().slice(0, 11).toUpperCase();
-  return head.startsWith("POLYGON") || head.startsWith("MULTIPOLYGON");
+  return typeof value === "string" && /^\s*(MULTI)?POLYGON/i.test(value);
 }
