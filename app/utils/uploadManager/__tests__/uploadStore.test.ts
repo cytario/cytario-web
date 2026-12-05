@@ -76,10 +76,11 @@ describe("uploadStore", () => {
       .enqueue([
         entry({ status: "completed" }),
         entry({ id: "upload-2", status: "failed", error: "x" }),
-        entry({ id: "upload-3", status: "uploading" }),
+        entry({ id: "upload-3", status: "cancelled" }),
+        entry({ id: "upload-4", status: "uploading" }),
       ]);
     useUploadStore.getState().clearTerminal();
     const remaining = useUploadStore.getState().entries;
-    expect(remaining.map((candidate) => candidate.status)).toEqual(["failed", "uploading"]);
+    expect(remaining.map((candidate) => candidate.status)).toEqual(["uploading"]);
   });
 });

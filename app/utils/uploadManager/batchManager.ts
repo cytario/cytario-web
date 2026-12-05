@@ -2,7 +2,6 @@ import type { PickedFile } from "./directoryPicker";
 import { getUploadRuntime, PART_SIZE_BYTES, setUploadRuntime, uploadFile } from "./multipartUpload";
 import { useUploadStore, type UploadEntry } from "./uploadStore";
 import { useConnectionTreeStore } from "~/utils/connectionsStore/useConnectionTreeStore";
-import { organizationFromApiPath } from "~/utils/orgPath";
 
 export { PART_SIZE_BYTES };
 
@@ -15,6 +14,12 @@ export interface StartBatchOptions {
   apiBase: string;
   files: PickedFile[];
 }
+
+/** File-level orchestration bound — the shared semaphore caps part PUTs. */
+const MAX_CONCURRENT_UPLOAD_FILES = 4;
+
+/** How long a terminal batch stays visible before its entries are cleared. */
+const TERMINAL_BATCH_GRACE_MS = 10_000;
 
 let uploadSequence = 0;
 let activeBatchCount = 0;
@@ -47,11 +52,6 @@ export function requestRouteRevalidation(): void {
   revalidateHandler?.();
 }
 
-const currentApiBase = (): string =>
-  `/api/v1/${encodeURIComponent(organizationFromApiPath(window.location.pathname) ?? "")}`;
-
-export { currentApiBase };
-
 /**
  * Cancel one upload: aborts the in-flight part PUT; uploadFile's abort path
  * then sends the session-abort POST and marks the entry cancelled.
@@ -60,33 +60,73 @@ export function cancelUploadFile(entryId: string): void {
   getUploadRuntime(entryId)?.controller.abort();
 }
 
+const EMPTY_FILE_MESSAGE = "Empty files cannot be uploaded.";
+
+/**
+ * Enqueue one entry per file, rejecting zero-byte files before any begin —
+ * the server refuses them, so they must not open a session.
+ */
+function enqueueFiles(files: PickedFile[], basePath: string): UploadEntry[] {
+  const entries: UploadEntry[] = [];
+  for (const { file, objectPath } of files) {
+    uploadSequence += 1;
+    const fileName = file.name;
+    entries.push({
+      id: `upload-${uploadSequence}`,
+      fileName,
+      objectPath: objectPathFor(basePath, objectPath),
+      size: file.size,
+      sentBytes: 0,
+      status: file.size === 0 ? "failed" : "queued",
+      ...(file.size === 0 ? { error: EMPTY_FILE_MESSAGE } : {}),
+    });
+  }
+  return entries;
+}
+
+/** True when no entry is queued or uploading anymore. */
+function noActiveEntries(entries: UploadEntry[]): boolean {
+  return entries.every((entry) => entry.status !== "queued" && entry.status !== "uploading");
+}
+
+/**
+ * Clear a batch's terminal entries once nothing else keeps the panel alive:
+ * after the grace window, when this is the last active batch, the bridge has
+ * already announced the outcome, and no other entries are in flight.
+ */
+function scheduleTerminalCleanup(batchId: number, entryIds: string[]): void {
+  window.setTimeout(() => {
+    const state = useUploadStore.getState();
+    if (activeBatchCount > 0) return;
+    const remainingIds = new Set(entryIds);
+    const stillPresent = state.entries.filter((entry) => remainingIds.has(entry.id));
+    if (stillPresent.length === 0 || !noActiveEntries(state.entries)) return;
+    useUploadStore.getState().clearTerminal();
+  }, TERMINAL_BATCH_GRACE_MS);
+}
+
 /**
  * Start a batch of uploads. Entries land in the store immediately (the panel
- * renders them), then each file uploads through the shared data-plane
- * semaphore. Module scope keeps uploads alive across navigation; on the last
- * batch's completion the tree cache is invalidated, the mounted route
- * revalidates, and the beforeunload guard comes off.
+ * renders them), then files flow through a small orchestration queue — part
+ * PUTs still share the module's data-plane semaphore. Module scope keeps
+ * uploads alive across navigation; on the last batch's completion the tree
+ * cache is invalidated, the mounted route revalidates, and the beforeunload
+ * guard comes off.
  */
 export async function startBatch(options: StartBatchOptions): Promise<void> {
   const { connectionId, files, apiBase } = options;
   if (files.length === 0) return;
 
-  const entries: UploadEntry[] = files.map(({ file, objectPath }) => {
-    uploadSequence += 1;
-    return {
-      id: `upload-${uploadSequence}`,
-      fileName: file.name,
-      objectPath: objectPathFor(options.basePath, objectPath),
-      size: file.size,
-      sentBytes: 0,
-      status: "queued",
-    };
-  });
+  const batchId = uploadSequence;
+  const entries = enqueueFiles(files, options.basePath);
 
   useUploadStore.getState().enqueue(entries);
-  for (let index = 0; index < entries.length; index += 1) {
-    setUploadRuntime(entries[index]!.id, {
-      file: files[index]!.file,
+  const runnable = entries.filter((entry) => entry.status !== "failed");
+  for (const entry of runnable) {
+    const picked = files.find(({ file }) => file.name === entry.fileName);
+    if (!picked) continue;
+    setUploadRuntime(entry.id, {
+      file: picked.file,
       controller: new AbortController(),
     });
   }
@@ -95,7 +135,18 @@ export async function startBatch(options: StartBatchOptions): Promise<void> {
   window.addEventListener("beforeunload", beforeUnloadHandler);
 
   try {
-    await Promise.allSettled(entries.map((entry) => uploadFile(entry.id, apiBase, connectionId)));
+    let nextIndex = 0;
+    const workerCount = Math.min(MAX_CONCURRENT_UPLOAD_FILES, runnable.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        for (;;) {
+          const index = nextIndex;
+          nextIndex += 1;
+          if (index >= runnable.length) return;
+          await uploadFile(runnable[index]!.id, apiBase, connectionId);
+        }
+      }),
+    );
   } finally {
     activeBatchCount -= 1;
     if (activeBatchCount === 0) {
@@ -103,5 +154,9 @@ export async function startBatch(options: StartBatchOptions): Promise<void> {
       requestRouteRevalidation();
       window.removeEventListener("beforeunload", beforeUnloadHandler);
     }
+    scheduleTerminalCleanup(
+      batchId,
+      entries.map((entry) => entry.id),
+    );
   }
 }

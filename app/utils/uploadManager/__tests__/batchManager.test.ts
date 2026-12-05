@@ -2,18 +2,20 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { requestRouteRevalidation, setUploadRevalidator, startBatch } from "../batchManager";
 import type { PickedFile } from "../directoryPicker";
-import { __resetUploadRuntimes } from "../multipartUpload";
+import { __resetUploadRuntimes, uploadFile } from "../multipartUpload";
 import { __resetUploadStore, useUploadStore } from "../uploadStore";
 import {
   __resetConnectionTreeStore,
   useConnectionTreeStore,
 } from "~/utils/connectionsStore/useConnectionTreeStore";
 
-vi.mock("../transport", () => ({
-  transport: {
-    putPart: vi.fn(async () => "etag-1"),
-  },
-}));
+vi.mock("../multipartUpload", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../multipartUpload")>();
+  return {
+    ...actual,
+    uploadFile: vi.fn(actual.uploadFile),
+  };
+});
 
 const API_BASE = "/api/v1/org1";
 
@@ -38,6 +40,15 @@ describe("startBatch", () => {
     __resetUploadStore();
     __resetConnectionTreeStore();
     __resetUploadRuntimes();
+    vi.mocked(uploadFile)
+      .mockReset()
+      .mockImplementation(
+        (entryId: string) =>
+          new Promise<void>((resolve) => {
+            useUploadStore.getState().setStatus(entryId, "completed");
+            resolve();
+          }),
+      );
     fetchMock = stubFetch();
   });
 
@@ -55,6 +66,99 @@ describe("startBatch", () => {
       files: [],
     });
     expect(useUploadStore.getState().entries).toHaveLength(0);
+  });
+
+  test("runs at most four file orchestrations concurrently", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    vi.mocked(uploadFile).mockImplementation((entryId: string) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      return new Promise<void>((resolve) => {
+        setTimeout(() => {
+          inFlight -= 1;
+          useUploadStore.getState().setStatus(entryId, "completed");
+          resolve();
+        }, 10);
+      });
+    });
+
+    const files = Array.from({ length: 9 }, (_, index) =>
+      picked(`file-${index}.png`, `file-${index}.png`),
+    );
+    await startBatch({
+      connectionId: "conn-1",
+      basePath: "",
+      invalidatePrefix: "",
+      apiBase: API_BASE,
+      files,
+    });
+
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(peak).toBeGreaterThan(0);
+  });
+
+  test("zero-byte files are rejected client-side before any begin call", async () => {
+    fetchMock.mockImplementation(() => {
+      throw new Error("no control-plane call expected for an empty file");
+    });
+    vi.mocked(uploadFile).mockImplementation(
+      (entryId: string) =>
+        new Promise<void>((resolve) => {
+          useUploadStore.getState().setStatus(entryId, "completed");
+          resolve();
+        }),
+    );
+
+    await startBatch({
+      connectionId: "conn-1",
+      basePath: "",
+      invalidatePrefix: "",
+      apiBase: API_BASE,
+      files: [picked("empty.png", "empty.png", 0), picked("real.png", "real.png", 4)],
+    });
+
+    const entries = useUploadStore.getState().entries;
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      fileName: "empty.png",
+      status: "failed",
+      error: "Empty files cannot be uploaded.",
+    });
+    expect(entries[1]).toMatchObject({ fileName: "real.png", status: "completed" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(uploadFile).toHaveBeenCalledTimes(1);
+    const calledEntryId = vi.mocked(uploadFile).mock.calls[0]?.[0];
+    expect(calledEntryId).toBe(entries[1]?.id);
+  });
+
+  test("clears terminal entries after the grace window when nothing is active", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((url: unknown) => {
+      if (String(url).endsWith("/storage/uploads")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ upload_id: "u-1", urls: ["https://s3/1"] }), {
+            status: 200,
+          }),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    const pending = startBatch({
+      connectionId: "conn-1",
+      basePath: "",
+      invalidatePrefix: "",
+      apiBase: API_BASE,
+      files: [picked("a.png", "a.png")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await pending;
+
+    expect(useUploadStore.getState().entries).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(useUploadStore.getState().entries).toHaveLength(0);
+    vi.useRealTimers();
   });
 
   test("creates entries with joined object paths and runs them to completion", async () => {

@@ -65,7 +65,10 @@ export const useUploadStore = create<UploadStore>()(
         set(
           (state) => {
             state.entries = state.entries.filter(
-              (upload) => upload.status !== "completed" && upload.status !== "cancelled",
+              (upload) =>
+                upload.status !== "completed" &&
+                upload.status !== "failed" &&
+                upload.status !== "cancelled",
             );
           },
           false,
