@@ -62,7 +62,7 @@ RUN --mount=type=cache,target=/root/.npm \
 # Runs as the nonroot user (UID 65532) — the server writes nothing to
 # the filesystem at runtime (sessions in Redis, data in Postgres).
 #
-FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:a6c34457f6da4295807e051411c7783739c65b997a324fed14e4fa292615ae91
+FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:8beef58914f2d015cc01f24e8b004761363b7613163049cb7b751eb475cfe5a7
 
 WORKDIR /app
 COPY package.json package-lock.json prisma.config.ts ./
