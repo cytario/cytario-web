@@ -4,7 +4,6 @@ import { getBucketCatalog } from "~/.server/providers/bucketCatalog.server";
 import {
   getProviderCatalog,
   resolveConnectionProviderWithGrants,
-  type ResolvedConnectionProviderWithGrants,
 } from "~/.server/providers/providerCatalog.server";
 import { getConnection } from "~/routes/connections/connections.server";
 import type { ConnectionConfigWithGrants } from "~/routes/connections/connections.server";
@@ -34,7 +33,6 @@ export async function resolveWritableUploadConnection(
   objectPath: string,
 ): Promise<{
   connection: ConnectionConfigWithGrants;
-  resolved: ResolvedConnectionProviderWithGrants;
 }> {
   const connection = await getConnection(
     authContextData.user,
@@ -77,5 +75,5 @@ export async function resolveWritableUploadConnection(
     );
   }
 
-  return { connection, resolved };
+  return { connection };
 }
