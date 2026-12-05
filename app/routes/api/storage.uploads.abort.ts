@@ -11,6 +11,7 @@ import {
   UploadAuthorizationError,
   resolveWritableUploadConnection,
 } from "~/.server/storage/uploadAuthorization";
+import { resolveConnectionPrefix } from "~/utils/pathUtils";
 
 const label = createLabel("uploads", "cyan");
 
@@ -80,12 +81,14 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
       return jsonError(403, access.credentialError);
     }
 
+    const objectKey = resolveConnectionPrefix(connection.prefix, row.objectPath).pathName;
+
     if (row.s3UploadId) {
       try {
         await access.s3Client.send(
           new AbortMultipartUploadCommand({
             Bucket: connection.bucketName,
-            Key: buildObjectKey(connection.prefix, row.objectPath),
+            Key: objectKey,
             UploadId: row.s3UploadId,
           }),
         );
@@ -117,12 +120,3 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
     return jsonError(502, "The storage provider rejected the multipart upload abort.");
   }
 };
-
-function buildObjectKey(connectionPrefix: string | null, objectPath: string): string {
-  const segments = objectPath.split("/");
-  const hasTrailingSlash = objectPath.endsWith("/");
-  const urlPathClean = segments.filter((s) => s !== "" && s !== ".").join("/");
-  const urlPath = hasTrailingSlash && urlPathClean ? `${urlPathClean}/` : urlPathClean;
-  const normalizedConnPrefix = (connectionPrefix ?? "").replace(/^\/+|\/+$/g, "");
-  return normalizedConnPrefix ? `${normalizedConnPrefix}/${urlPath}` : urlPath;
-}

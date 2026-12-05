@@ -15,6 +15,7 @@ import {
   UploadAuthorizationError,
   resolveWritableUploadConnection,
 } from "~/.server/storage/uploadAuthorization";
+import { resolveConnectionPrefix } from "~/utils/pathUtils";
 
 const label = createLabel("uploads", "cyan");
 
@@ -109,7 +110,7 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
       return jsonError(403, access.credentialError);
     }
 
-    const objectKey = resolveObjectKey(connection.prefix, row.objectPath);
+    const objectKey = resolveConnectionPrefix(connection.prefix, row.objectPath).pathName;
     const multipart = {
       Bucket: connection.bucketName,
       Key: objectKey,
@@ -158,15 +159,6 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
   }
 };
 
-function resolveObjectKey(connectionPrefix: string | null, objectPath: string): string {
-  const segments = objectPath.split("/");
-  const hasTrailingSlash = objectPath.endsWith("/");
-  const urlPathClean = segments.filter((s) => s !== "" && s !== ".").join("/");
-  const urlPath = hasTrailingSlash && urlPathClean ? `${urlPathClean}/` : urlPathClean;
-  const normalizedConnPrefix = (connectionPrefix ?? "").replace(/^\/+|\/+$/g, "");
-  return normalizedConnPrefix ? `${normalizedConnPrefix}/${urlPath}` : urlPath;
-}
-
 async function persistCompletedVersion(
   row: UploadSession,
   versionId: string | null,
@@ -184,7 +176,9 @@ async function persistCompletedVersion(
  * A retry whose CompleteMultipartUpload raced a previous accepted attempt
  * sees NoSuchUpload — the upload is gone because it already completed. The
  * head's ETag proves the object under the key is the one these parts built:
- * S3's multipart ETag is deterministic over the part digests.
+ * S3's multipart ETag is deterministic over the part digests. A 404 means the
+ * bucket lifecycle reaped the upload before anything completed — no object
+ * exists to recover, so the caller answers its terminal 409.
  */
 async function recoverCompleteAfterNoSuchUpload(
   s3Client: S3Client,
@@ -192,8 +186,13 @@ async function recoverCompleteAfterNoSuchUpload(
   objectKey: string,
   partEtags: string[],
 ): Promise<string | null> {
-  const head = await s3Client.send(new HeadObjectCommand({ Bucket: bucketName, Key: objectKey }));
-  const expected = computeCompositeMultipartEtag(partEtags, partEtags.length);
-  if (head.ETag?.replace(/"/g, "") !== expected) return null;
-  return head.VersionId ?? null;
+  try {
+    const head = await s3Client.send(new HeadObjectCommand({ Bucket: bucketName, Key: objectKey }));
+    const expected = computeCompositeMultipartEtag(partEtags, partEtags.length);
+    if (head.ETag?.replace(/"/g, "") !== expected) return null;
+    return head.VersionId ?? null;
+  } catch (error) {
+    if (isS3ErrorName(error, "NotFound") || isS3ErrorName(error, "404")) return null;
+    throw error;
+  }
 }
