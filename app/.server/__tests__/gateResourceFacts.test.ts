@@ -21,6 +21,9 @@ vi.mock("~/config", () => ({
   cytarioConfig: { providers: { source: "portal" } },
 }));
 
+const { cytarioConfig } = await import("~/config");
+const providers = cytarioConfig.providers as { source: "portal" | "oss" };
+
 vi.mock("~/.server/providers/providerCatalog.server", async () => {
   const actual = await vi.importActual<typeof import("~/.server/providers/providerCatalog.server")>(
     "~/.server/providers/providerCatalog.server",
@@ -48,6 +51,7 @@ const request = (url: string, init?: RequestInit) => new Request(url, init);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  providers.source = "portal";
   hasGatesMock.mockReturnValue(true);
   runGatesMock.mockResolvedValue({ kind: "continue" });
   vi.mocked(getConnection).mockResolvedValue(
@@ -175,6 +179,23 @@ describe("resolveGateResource", () => {
     // the fact stays unknown instead of degrading to the service lookup.
     expect(facts).toEqual({ connectionId: "conn-1", isPublic: undefined });
     expect(getProviderCatalog).not.toHaveBeenCalled();
+  });
+
+  test("an OSS build resolves publicness from the local catalog without a portal token", async () => {
+    providers.source = "oss";
+    const { exchangePortalAccessToken } = await import("~/.server/auth/orgTokenExchange");
+
+    const facts = await resolveGateResource({
+      ...base,
+      request: request("http://localhost/org1/conn-1"),
+      url: new URL("http://localhost/org1/conn-1"),
+    });
+
+    // The YAML catalog is local and needs no membership-checked token: the
+    // portal exchange is never even attempted in an OSS build.
+    expect(facts).toEqual({ connectionId: "conn-1", isPublic: false });
+    expect(getProviderCatalog).toHaveBeenCalledWith("org1", "");
+    expect(exchangePortalAccessToken).not.toHaveBeenCalled();
   });
 
   test("the org root and org-scoped routes that are not connections resolve nothing", async () => {
