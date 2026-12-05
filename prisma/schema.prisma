@@ -47,7 +47,9 @@ enum UploadSessionStatus {
 /// A browser-direct multipart upload in progress. One row per (user,
 /// connection, object path) while PENDING; the lifecycle is begin → complete or
 /// abort, and a DB-only sweep flips ancient PENDING rows to FAILED (S3-side
-/// reaping is the bucket lifecycle's job).
+/// reaping is the bucket lifecycle's job). Concurrent begins for the same
+/// (user, connection, path) can each create a PENDING row; the loser's S3
+/// upload is reaped by the bucket lifecycle and its row by the stale sweep.
 model UploadSession {
   id           String             @id @default(cuid())
   organization String
