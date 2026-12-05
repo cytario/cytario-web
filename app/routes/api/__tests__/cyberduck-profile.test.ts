@@ -273,7 +273,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
     test("member gets a RustFS profile with the compatibility properties and no role ARN", async () => {
       vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-      vi.mocked(getProviderCatalog).mockResolvedValue(rustfsCatalog());
+      vi.mocked(getProviderCatalogForService).mockResolvedValue(rustfsCatalog());
       const user = mock.user({ organizations: { org1: { groups: [], attributes: {} } } });
 
       const response = (await loader(buildArgs(user))) as Response;
@@ -303,7 +303,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
           grants: [mock.connectionGrant({ scope: "*", accessLevel: "read-only" })],
         }),
       );
-      vi.mocked(getProviderCatalog).mockResolvedValue(
+      vi.mocked(getProviderCatalogForService).mockResolvedValue(
         mock.providerCatalog({
           providerConnections: [
             mock.providerConnection({
@@ -336,7 +336,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
   test("AWS profiles stay unchanged: no compatibility properties, role ARN embedded", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
     const user = mock.user({ organizations: { org1: { groups: [], attributes: {} } } });
 
     const response = (await loader(buildArgs(user))) as Response;
