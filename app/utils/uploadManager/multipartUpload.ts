@@ -158,7 +158,9 @@ export async function uploadFile(
   let parts: UploadedPart[] = [];
   try {
     for (let rebegins = 0; rebegins <= MAX_REBEGINS; rebegins += 1) {
-      const beginResponse = await beginUpload(apiBase, beginArgs, signal);
+      const beginResponse = await withRetries(() => beginUpload(apiBase, beginArgs, signal), {
+        signal,
+      });
       uploadId = beginResponse.upload_id;
       const resumedEtags = new Map<number, string>(
         (beginResponse.uploaded_parts ?? []).map((part) => [part.partNumber, part.etag]),
