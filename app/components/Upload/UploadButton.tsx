@@ -60,7 +60,7 @@ export function UploadButton({
   return (
     <>
       <IconButton
-        icon="FolderPlus"
+        icon="ArrowUpRight"
         label={
           disabled ? `${disabledReason} Upload files to ${target}.` : `Upload files to ${target}`
         }

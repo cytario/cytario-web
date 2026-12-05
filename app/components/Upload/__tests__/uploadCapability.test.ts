@@ -15,6 +15,7 @@ const connection = (provider: Partial<Connection["provider"]>): Connection =>
       endpoint: null,
       allowsSharing: false,
       isPublic: false,
+      browserUploadSupported: true,
       accessLevel: "read-write",
       ...provider,
     },
@@ -39,10 +40,33 @@ describe("canOfferBrowserUpload", () => {
     expect(canOfferBrowserUpload(connection({ isPublic: true })).allowed).toBe(false);
   });
 
+  test("denies providers without browser upload support with the spec reason", () => {
+    expect(canOfferBrowserUpload(connection({ browserUploadSupported: false }))).toMatchObject({
+      allowed: false,
+      reason: "The provider's storage does not support browser upload.",
+    });
+  });
+
+  test("fails closed when the provider or the capability field is absent", () => {
+    expect(
+      canOfferBrowserUpload(
+        connection({ browserUploadSupported: undefined }) as unknown as Connection,
+      ),
+    ).toMatchObject({
+      allowed: false,
+      reason: "The provider's storage does not support browser upload.",
+    });
+  });
+
   test("fails closed while the store has not hydrated the connection", () => {
     expect(canOfferBrowserUpload(undefined)).toEqual({ allowed: false });
     expect(
-      canOfferBrowserUpload(connection({ accessLevel: undefined }) as unknown as Connection),
+      canOfferBrowserUpload(
+        connection({
+          accessLevel: undefined,
+          browserUploadSupported: undefined,
+        }) as unknown as Connection,
+      ),
     ).toMatchObject({ allowed: false });
   });
 });

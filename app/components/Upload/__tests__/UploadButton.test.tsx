@@ -80,8 +80,19 @@ describe("UploadButton", () => {
     renderButton({ disabled: true, reason: "The connection is read-only." });
     const fileButton = screen.getByLabelText(/Upload files to aws-mock-bucket/);
     expect(fileButton).toBeDisabled();
+
+    const fileInput = fileInputs()[0]!;
+    const fileClickSpy = vi.spyOn(fileInput, "click");
     fireEvent.click(fileButton);
-    expect(fileInputs()[0]!.value).toBe("");
+    expect(fileClickSpy).not.toHaveBeenCalled();
+  });
+
+  test("enabled button opens the file picker", () => {
+    renderButton();
+    const fileInput = fileInputs()[0]!;
+    const fileClickSpy = vi.spyOn(fileInput, "click");
+    fireEvent.click(screen.getByLabelText("Upload files to aws-mock-bucket"));
+    expect(fileClickSpy).toHaveBeenCalled();
   });
 
   test("connection without a name labels with a generic target", () => {
