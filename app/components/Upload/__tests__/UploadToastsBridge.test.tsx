@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { describe, expect, test, vi, beforeEach } from "vitest";
 
 import { UploadToastsBridge } from "../UploadToastsBridge";
@@ -97,5 +97,40 @@ describe("UploadToastsBridge", () => {
     });
     render(<UploadToastsBridge />);
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  test("announces each distinct batch exactly once, even with equal sizes", async () => {
+    useUploadStore.setState({
+      entries: [
+        {
+          id: "upload-1",
+          fileName: "a.png",
+          objectPath: "a.png",
+          size: 10,
+          sentBytes: 10,
+          status: "completed",
+        },
+      ],
+    });
+    render(<UploadToastsBridge />);
+    expect(toast).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      useUploadStore.setState({
+        entries: [
+          {
+            id: "upload-2",
+            fileName: "b.png",
+            objectPath: "b.png",
+            size: 10,
+            sentBytes: 10,
+            status: "completed",
+          },
+        ],
+      });
+    });
+
+    expect(toast).toHaveBeenCalledTimes(2);
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ variant: "success" }));
   });
 });

@@ -1,11 +1,12 @@
 import { Button, Icon, IconButton, ProgressBar, Spinner } from "@cytario/design";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { filesize } from "filesize";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { cancelUploadFile } from "~/utils/uploadManager/batchManager";
 import {
   selectActiveCount,
+  selectHasEntries,
   selectSentBytes,
   selectTotalBytes,
   useUploadStore,
@@ -34,12 +35,13 @@ function statusLabel(entry: UploadEntry): string {
     case "cancelled":
       return "Cancelled";
     case "failed":
-      return entry.error ?? "Failed";
+      return "Failed";
   }
 }
 
 function UploadRow({ entry }: { entry: UploadEntry }) {
-  const percent = entry.size === 0 ? 100 : Math.min(100, entry.sentBytes / entry.size) * 100;
+  const percent = entry.size === 0 ? 100 : Math.min(1, entry.sentBytes / entry.size) * 100;
+  const failed = entry.status === "failed";
 
   return (
     <div className="flex flex-col justify-center gap-1 px-3">
@@ -64,7 +66,9 @@ function UploadRow({ entry }: { entry: UploadEntry }) {
       <ProgressBar
         value={percent}
         label={`${statusLabel(entry)} — ${entry.fileName}`}
-        variant={entry.status === "failed" ? "danger" : "brand"}
+        description={failed ? entry.error : undefined}
+        showValue={!failed}
+        variant={failed ? "danger" : "brand"}
         size="sm"
       />
     </div>
@@ -81,6 +85,7 @@ export function UploadPanel() {
   const totalBytes = useUploadStore(selectTotalBytes);
   const sentBytes = useUploadStore(selectSentBytes);
   const activeCount = useUploadStore(selectActiveCount);
+  const hasEntries = useUploadStore(selectHasEntries);
   const [expanded, setExpanded] = useState(false);
 
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -112,23 +117,53 @@ export function UploadPanel() {
     }
   }, []);
 
+  const dismissPanel = useCallback(() => {
+    for (const entry of useUploadStore.getState().entries) {
+      if (entry.status === "queued" || entry.status === "uploading") {
+        cancelUploadFile(entry.id);
+      }
+    }
+    useUploadStore.getState().clearTerminal();
+  }, []);
+
+  useEffect(() => {
+    if (!hasEntries) setExpanded(false);
+  }, [hasEntries]);
+
   if (entries.length === 0) return null;
 
-  const percent = totalBytes === 0 ? 100 : Math.min(100, sentBytes / totalBytes) * 100;
+  const percent = totalBytes === 0 ? 100 : Math.min(1, sentBytes / totalBytes) * 100;
+  const busy = activeCount > 0;
 
   return (
     <div className="fixed bottom-4 right-4 z-40 w-96 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-background/95 shadow-lg backdrop-blur-sm">
       <div className="flex flex-col gap-2 p-3">
         <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onPress={() => setExpanded((open) => !open)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            id="upload-panel-toggle"
+            aria-expanded={expanded}
+            aria-controls="upload-panel-list"
+            onPress={() => setExpanded((open) => !open)}
+          >
             <Icon icon={expanded ? "ChevronDown" : "ChevronUp"} size="sm" />
             Uploads
             <span className="text-xs text-muted-foreground">{entries.length} files</span>
           </Button>
-          <div className="ml-auto">
-            <Button variant="outline" size="sm" onPress={cancelAll}>
-              Cancel all
-            </Button>
+          <div className="ml-auto flex items-center gap-2">
+            {busy && (
+              <Button variant="outline" size="sm" onPress={cancelAll}>
+                Cancel all
+              </Button>
+            )}
+            <IconButton
+              icon="X"
+              label="Dismiss the uploads panel"
+              variant="ghost"
+              size="sm"
+              onPress={dismissPanel}
+            />
           </div>
         </div>
         <ProgressBar value={percent} label="Upload batch progress" showValue size="sm" />
@@ -139,7 +174,11 @@ export function UploadPanel() {
         )}
       </div>
       {expanded && (
-        <div ref={listRef} className="max-h-72 overflow-y-auto border-t border-border">
+        <div
+          ref={listRef}
+          id="upload-panel-list"
+          className="max-h-72 overflow-y-auto border-t border-border"
+        >
           <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
             {virtualizer.getVirtualItems().map((virtualItem) => (
               <div

@@ -12,22 +12,14 @@ import { useUploadStore } from "~/utils/uploadManager/uploadStore";
 export function UploadToastsBridge() {
   const { toast } = useToast();
   const entries = useUploadStore((state) => state.entries);
-  const lastSeenCount = useRef(0);
   const reported = useRef(new Set<string>());
+  const announcedBatches = useRef(new Set<string>());
 
   useEffect(() => {
     if (entries.length === 0) {
-      if (lastSeenCount.current > 0) {
-        reported.current.clear();
-        lastSeenCount.current = 0;
-      }
+      reported.current.clear();
       return;
     }
-
-    if (entries.length < lastSeenCount.current) {
-      reported.current.clear();
-    }
-    lastSeenCount.current = entries.length;
 
     const justFailed = entries.filter(
       (entry) => entry.status === "failed" && !reported.current.has(entry.id),
@@ -43,13 +35,16 @@ export function UploadToastsBridge() {
     const remaining = entries.filter(
       (entry) => entry.status === "queued" || entry.status === "uploading",
     ).length;
-    if (remaining === 0 && entries.length > 0) {
-      const batchKey = `batch-${entries.length}-${reported.current.size}`;
-      if (!reported.current.has(batchKey)) {
+    if (remaining === 0) {
+      const batchKey = entries
+        .map((entry) => entry.id)
+        .sort()
+        .join(",");
+      if (!announcedBatches.current.has(batchKey)) {
         const failed = entries.filter((entry) => entry.status === "failed").length;
         const cancelled = entries.filter((entry) => entry.status === "cancelled").length;
         const completed = entries.length - failed - cancelled;
-        reported.current.add(batchKey);
+        announcedBatches.current.add(batchKey);
         if (cancelled > 0 && completed === 0 && failed === 0) {
           toast({ variant: "info", message: "Uploads were cancelled." });
         } else {
