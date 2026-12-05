@@ -20,10 +20,21 @@ export class TransportHttpError extends Error implements TransportError {
   }
 }
 
-const partTimeout = (timeoutMs: number): Promise<never> =>
-  new Promise((_resolve, reject) => {
-    setTimeout(() => reject(new Error(`Upload part timed out after ${timeoutMs}ms`)), timeoutMs);
+const partTimeout = (timeoutMs: number): { promise: Promise<never>; cancel: () => void } => {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const promise = new Promise<never>((_resolve, reject) => {
+    timeoutId = setTimeout(
+      () => reject(new Error(`Upload part timed out after ${timeoutMs}ms`)),
+      timeoutMs,
+    );
   });
+  return {
+    promise,
+    cancel: () => {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+    },
+  };
+};
 
 const attachSignal = (signal: AbortSignal | undefined, xhr: XMLHttpRequest): void => {
   if (!signal) return;
@@ -44,6 +55,15 @@ function putPartViaXhr(url: string, blob: Blob, options: PutPartOptions): Promis
   return new Promise<string>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     let lastLoaded = 0;
+    let settled = false;
+    const timeout = options.timeoutMs ? partTimeout(options.timeoutMs) : undefined;
+
+    const settle = (settleFn: () => void) => {
+      if (settled) return;
+      settled = true;
+      timeout?.cancel();
+      settleFn();
+    };
 
     xhr.open("PUT", url);
     attachSignal(options.signal, xhr);
@@ -61,32 +81,31 @@ function putPartViaXhr(url: string, blob: Blob, options: PutPartOptions): Promis
       }
     };
 
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const etag = xhr.getResponseHeader("ETag");
-        if (!etag) {
-          reject(new Error("The storage provider returned no ETag for the uploaded part."));
+    xhr.onload = () =>
+      settle(() => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const etag = xhr.getResponseHeader("ETag");
+          if (!etag) {
+            reject(new Error("The storage provider returned no ETag for the uploaded part."));
+            return;
+          }
+          resolve(etag.replace(/"/g, ""));
           return;
         }
-        resolve(etag.replace(/"/g, ""));
-        return;
-      }
-      const body = typeof xhr.response === "string" ? xhr.response : "";
-      reject(new TransportHttpError(xhr.status, body));
-    };
+        const body = typeof xhr.response === "string" ? xhr.response : "";
+        reject(new TransportHttpError(xhr.status, body));
+      });
 
-    xhr.onerror = () => {
-      reject(new TypeError("Network error during part upload"));
-    };
+    xhr.onerror = () => settle(() => reject(new TypeError("Network error during part upload")));
 
-    xhr.onabort = () => {
-      reject(new DOMException("Aborted", "AbortError"));
-    };
+    xhr.onabort = () => settle(() => reject(new DOMException("Aborted", "AbortError")));
 
-    if (options.timeoutMs) {
-      void partTimeout(options.timeoutMs).catch((error: unknown) => {
-        xhr.abort();
-        reject(error);
+    if (timeout) {
+      timeout.promise.catch((error: unknown) => {
+        settle(() => {
+          xhr.abort();
+          reject(error);
+        });
       });
     }
 
