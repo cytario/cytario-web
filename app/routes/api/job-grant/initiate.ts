@@ -11,6 +11,36 @@ import { serverEndpointRegistry } from "~/.server/serverEndpointRegistry";
 import { consultUserMgmtGate } from "~/.server/userManagementGate";
 import { cytarioConfig } from "~/config";
 
+/** A thrown Response carries its refusal copy in the JSON body; anything else in its message. */
+async function refusalMessage(err: unknown): Promise<string | undefined> {
+  if (err instanceof Response) {
+    return err
+      .clone()
+      .json()
+      .then((body: { error?: unknown }) =>
+        typeof body?.error === "string" ? body.error : undefined,
+      )
+      .catch(() => undefined);
+  }
+  return err instanceof Error && err.message ? err.message : undefined;
+}
+
+/** The upgrade CTA a gate refusal carries, so the initiate 402 matches the callback's. */
+async function resolveParams(
+  err: unknown,
+): Promise<{ resolveUrl?: string; resolveLabel?: string }> {
+  if (!(err instanceof Response)) return {};
+  try {
+    const body = (await err.clone().json()) as { resolveUrl?: unknown; resolveLabel?: unknown };
+    return {
+      ...(typeof body.resolveUrl === "string" ? { resolveUrl: body.resolveUrl } : {}),
+      ...(typeof body.resolveLabel === "string" ? { resolveLabel: body.resolveLabel } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 const label = createLabel("job-grant", "magenta");
 
 export const middleware = [requestDurationMiddleware, authMiddleware];
@@ -39,9 +69,9 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
     return Response.json({ error: "Active organization required" }, { status: 403 });
   }
 
-  // Consult the seat gate before anything is stored: a refused submission must
-  // not start the flow, whose callback would otherwise mint the offline grant
-  // (an orphaned Keycloak session) before discovering the refusal.
+  // Consult the seat gate before anything is stored: a refused submission
+  // must not start the flow, whose callback would otherwise mint the offline
+  // grant (an orphaned Keycloak session) before discovering the refusal.
   const endpoint = serverEndpointRegistry.findOrgScoped("/run");
   if (endpoint?.contribution.userMgmtAction) {
     try {
@@ -50,20 +80,16 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
         endpoint.contribution.userMgmtAction,
       );
     } catch (err) {
-      const message =
-        err instanceof Response
-          ? await err
-              .clone()
-              .json()
-              .then((body: { error?: unknown }) =>
-                typeof body?.error === "string" ? body.error : undefined,
-              )
-              .catch(() => undefined)
-          : err instanceof Error
-            ? err.message
-            : undefined;
+      const message = await refusalMessage(err);
+      const resolve = await resolveParams(err);
       console.warn(`${label} Initiation refused by the gate: ${message ?? "gate deny"}`);
-      return Response.json({ error: message ?? "Job submission denied by gate." }, { status: 402 });
+      return Response.json(
+        {
+          error: message ?? "Job submission denied by gate.",
+          ...resolve,
+        },
+        { status: 402 },
+      );
     }
   }
 
