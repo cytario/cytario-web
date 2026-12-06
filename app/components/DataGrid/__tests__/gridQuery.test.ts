@@ -4,6 +4,8 @@ import {
   buildContainsPattern,
   buildCountSql,
   buildDatasetMaterializationSql,
+  buildDescribeSourceSql,
+  buildDescribeSql,
   buildFilterPredicate,
   buildOrderByClause,
   buildPageSql,
@@ -217,6 +219,20 @@ describe("materialization, paging and count SQL", () => {
     expect(buildTableExistsSql("grid_rows")).toBe(
       `SELECT count(*) AS found FROM duckdb_tables() WHERE table_name = 'grid_rows'`,
     );
+  });
+
+  test("DESCRIBE of a source expression keeps the function call unquoted", () => {
+    // Quoting a function expression makes DuckDB read it as an identifier and
+    // report the whole call as a missing table.
+    const sql = buildDescribeSourceSql(source);
+    expect(sql).toBe(`DESCRIBE SELECT * FROM ${source}`);
+    expect(sql).not.toContain('"read_parquet');
+    expect(sql).toContain("read_parquet('s3://bucket/oracle%file.parquet')");
+  });
+
+  test("the two DESCRIBE builders differ only in identifier quoting", () => {
+    expect(buildDescribeSql("grid_rows")).toBe(`DESCRIBE SELECT * FROM "grid_rows"`);
+    expect(buildDescribeSourceSql("grid_rows")).toBe("DESCRIBE SELECT * FROM grid_rows");
   });
 
   test("a user query materializes without re-running on paging", () => {

@@ -2,6 +2,7 @@ import type { ParquetColumn } from "./getParquetSchema";
 import {
   buildCountSql,
   buildDatasetMaterializationSql,
+  buildDescribeSourceSql,
   buildDescribeSql,
   buildPageSql,
   buildQueryMaterializationSql,
@@ -15,6 +16,7 @@ import type { ColumnFilter, GridSort } from "./gridQuery";
 import { resolveResourceId } from "~/utils/connectionsStore/selectors";
 import { createIsolatedDatabase, releaseDatabase } from "~/utils/db/createDatabase";
 import { ensureSpatialLoaded } from "~/utils/db/ensureSpatialLoaded";
+import { escapeSqlString } from "~/utils/db/escapeSqlString";
 import { getFileType } from "~/utils/fileType";
 
 /** Geometry-aware SQL needs the `spatial` extension loaded on the grid conn. */
@@ -102,7 +104,7 @@ export interface GridSchema {
 /** Top-level columns plus the unfiltered row count and file size. */
 export async function getGridSchema(dataset: DatasetRef): Promise<GridSchema> {
   return withGridConnection(dataset, async (connection) => {
-    const describe = await connection.query(buildDescribeSql(dataset.sourceSql));
+    const describe = await connection.query(buildDescribeSourceSql(dataset.sourceSql));
     const columns = readRows(describe as never).map((row) => ({
       name: String(row.column_name),
       type: String(row.column_type),
@@ -117,7 +119,7 @@ export async function getGridSchema(dataset: DatasetRef): Promise<GridSchema> {
       try {
         const size = await readFirstValue(
           connection,
-          `SELECT file_size_bytes FROM parquet_file_metadata('${dataset.s3Uri.replaceAll("'", "''")}')`,
+          `SELECT file_size_bytes FROM parquet_file_metadata('${escapeSqlString(dataset.s3Uri)}')`,
         );
         fileSizeBytes = size === undefined || size === null ? null : asCount(size);
       } catch {

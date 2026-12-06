@@ -192,8 +192,19 @@ export function buildCountSql(table: string): string {
   return `SELECT count(*) AS total FROM ${escapeSqlIdentifier(table)}`;
 }
 
+/** `DESCRIBE` of a temp table/view by name — here the name is an identifier. */
 export function buildDescribeSql(table: string): string {
   return `DESCRIBE SELECT * FROM ${escapeSqlIdentifier(table)}`;
+}
+
+/**
+ * `DESCRIBE` of a source expression such as `read_parquet('…')`: it must stay
+ * unquoted, or DuckDB reads `"read_parquet('…')"` as an identifier and reports
+ * the whole call as a missing table. `sourceSql` comes from `buildSourceSql`,
+ * which already single-quote-escapes the URI.
+ */
+export function buildDescribeSourceSql(sourceSql: string): string {
+  return `DESCRIBE SELECT * FROM ${sourceSql}`;
 }
 
 /** Liveness probe: the materialized table vanishes when the LRU resurrects a

@@ -10,6 +10,7 @@ import type { ParquetColumn } from "../getParquetSchema";
 import {
   buildCountSql,
   buildDatasetMaterializationSql,
+  buildDescribeSourceSql,
   buildPageSql,
   buildQueryMaterializationSql,
   buildSourceSql,
@@ -18,6 +19,7 @@ import {
   ROW_TABLE,
 } from "../gridQuery";
 import type { ColumnFilter, GridSort } from "../gridQuery";
+import { escapeSqlString } from "~/utils/db/escapeSqlString";
 
 /**
  * Executes the generated SQL against a real DuckDB. Unit strings cannot catch a
@@ -28,6 +30,7 @@ import type { ColumnFilter, GridSort } from "../gridQuery";
 let instance: DuckDBInstance;
 let connection: DuckDBConnection;
 let directory: string;
+let parquetPath: string;
 let sourceSql: string;
 let columns: ParquetColumn[];
 
@@ -47,7 +50,7 @@ const rows = async (sql: string) => {
 
 beforeAll(async () => {
   directory = await mkdtemp(path.join(tmpdir(), "grid-query-"));
-  const parquetPath = path.join(directory, "results.parquet");
+  parquetPath = path.join(directory, "results.parquet");
 
   instance = await DuckDBInstance.create(":memory:");
   connection = await instance.connect();
@@ -69,7 +72,7 @@ beforeAll(async () => {
 
   sourceSql = buildSourceSql(parquetPath, "Parquet");
 
-  const describe = await connection.runAndReadAll(`DESCRIBE SELECT * FROM ${sourceSql}`);
+  const describe = await connection.runAndReadAll(buildDescribeSourceSql(sourceSql));
   columns = describe.getRowObjects().map((row) => ({
     name: String(row.column_name),
     type: String(row.column_type),
@@ -94,6 +97,36 @@ const page = async (limit: number, offset: number) => {
   statement.destroySync();
   return reader.getRowObjectsJson();
 };
+
+describe("real DuckDB: schema path (getGridSchema)", () => {
+  test("DESCRIBE a source expression reports the file's columns", async () => {
+    // getGridSchema describes `dataset.sourceSql`, a function expression rather
+    // than a table name. Quoting it would fail here — that is the regression.
+    const freshSource = buildSourceSql(parquetPath, "Parquet");
+    const reader = await connection.runAndReadAll(buildDescribeSourceSql(freshSource));
+
+    expect(reader.getRowObjects().map((row) => String(row.column_name))).toEqual([
+      "object",
+      "x",
+      "name",
+      "marker_positive_cd3",
+      "marker_positive_pd-1",
+      "marker_positive_nullable",
+    ]);
+  });
+
+  test("the count and metadata queries the schema path runs both execute", async () => {
+    const freshSource = buildSourceSql(parquetPath, "Parquet");
+
+    expect(asNumber(await scalar(`SELECT count(*) FROM ${freshSource}`))).toBe(300);
+
+    const metadata = await connection.runAndReadAll(
+      `SELECT file_size_bytes FROM parquet_file_metadata('${escapeSqlString(parquetPath)}')`,
+    );
+    const [row] = metadata.getRowObjects();
+    expect(asNumber(row.file_size_bytes)).toBeGreaterThan(0);
+  });
+});
 
 describe("real DuckDB: materialization and paging", () => {
   test("the generated DESCRIBE reports the top-level columns", () => {
