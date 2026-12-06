@@ -115,10 +115,13 @@ describe("resolveUploadS3Access", () => {
     expect(access.s3Client.config.requestChecksumCalculation).toBe("WHEN_REQUIRED");
     expect(access.s3Client.config.responseChecksumValidation).toBe("WHEN_REQUIRED");
     expect(access.s3Client.config.region).toBe("eu-central-1");
-    expect(access.s3Client.config.forcePathStyle).toBe(false);
+    // Always path-style — the presigned URLs must match the CSP connect-src
+    // derivation (regional s3.<region>.amazonaws.com origins), never the
+    // virtual-host bucket host.
+    expect(access.s3Client.config.forcePathStyle).toBe(true);
   });
 
-  test("non-AWS provider uses forcePathStyle and the provider endpoint", () => {
+  test("non-AWS provider uses the provider endpoint", () => {
     const data = authContextData();
     data.connectionProviders["conn-1"] = {
       region: "us-east-1",

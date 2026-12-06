@@ -116,7 +116,11 @@ export function resolveUploadS3Access(
   const s3Client = new S3Client({
     endpoint: providerConfig.s3Endpoint,
     region: provider.region,
-    forcePathStyle: !providerConfig.isAwsS3,
+    // Always path-style: the presigned URLs must match the app's CSP
+    // connect-src derivation and the rest of the data plane (constructS3Url),
+    // which address AWS buckets as s3.<region>.amazonaws.com/<bucket>/… —
+    // a virtual-host-style presigned URL (<bucket>.s3.… ) is blocked by CSP.
+    forcePathStyle: true,
     credentials: {
       accessKeyId: credentials.AccessKeyId,
       secretAccessKey: credentials.SecretAccessKey,
