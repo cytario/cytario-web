@@ -6,7 +6,6 @@ import { sampleColumns, sampleRows } from "./fixtures";
 import { useVirtualizerMock, VIRTUALIZED_ROWS } from "./virtualizerMock";
 import { DataGrid } from "../DataGrid";
 import { ROW_HEIGHT } from "../DataGridTable";
-import { getParquetTopLevelSchema } from "../getParquetSchema";
 import {
   getGridSchema,
   materializeDataset,
@@ -17,10 +16,6 @@ import {
 
 vi.mock("@tanstack/react-virtual", () => ({ useVirtualizer: useVirtualizerMock }));
 
-vi.mock("../getParquetSchema", () => ({
-  getParquetTopLevelSchema: vi.fn(),
-}));
-
 vi.mock("../gridConnection", () => ({
   getGridSchema: vi.fn(),
   materializeDataset: vi.fn(),
@@ -30,26 +25,41 @@ vi.mock("../gridConnection", () => ({
   runGridQuery: vi.fn(),
 }));
 
+vi.mock("~/utils/fileType", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/utils/fileType")>();
+  return { ...actual, getFileType: (resourceId: string) => actual.getFileType(resourceId) };
+});
+
 vi.mock("~/hooks/useModal", () => ({
   useModal: () => ({ openModal: vi.fn(), closeModal: vi.fn() }),
 }));
 
 const resourceId = "conn-1/results.parquet";
 
+const datasetRef = {
+  resourceId,
+  s3Uri: "s3://bucket/results.parquet",
+  fileType: "Parquet",
+  sourceSql: "read_parquet('s3://bucket/results.parquet')",
+  ordinal: "__rn",
+};
+
+/** Query results carry the ordinal their own columns resolved to. */
+const queryResult = (result: {
+  columns: { name: string; type: string }[];
+  rows: Record<string, unknown>[];
+  totalRows: number;
+}) => ({ ...result, ordinal: "__rn" });
+
 const datasetPage = (rows: Record<string, unknown>[]) => ({ rows });
 
 const prepareReadyGrid = () => {
-  vi.mocked(resolveDataset).mockReturnValue({
-    resourceId,
-    s3Uri: "s3://bucket/results.parquet",
-    fileType: "Parquet",
-    sourceSql: "read_parquet('s3://bucket/results.parquet')",
-  });
-  vi.mocked(getParquetTopLevelSchema).mockResolvedValue(sampleColumns);
+  vi.mocked(resolveDataset).mockReturnValue(datasetRef);
   vi.mocked(getGridSchema).mockResolvedValue({
     columns: sampleColumns,
     totalRows: 593005,
     fileSizeBytes: 41_800_000,
+    dataset: datasetRef,
   });
   vi.mocked(materializeDataset).mockResolvedValue(593005);
   vi.mocked(readDatasetPage).mockResolvedValue(datasetPage(sampleRows));
@@ -80,9 +90,11 @@ describe("DataGrid virtualization", () => {
     await screen.findByRole("table", { name: "Dataset rows" });
 
     await waitFor(() => expect(useVirtualizerMock).toHaveBeenCalled());
-    const options = useVirtualizerMock.mock.calls.at(-1)?.[0];
-    expect(options?.count).toBe(sampleRows.length);
-    expect(options?.estimateSize()).toBe(ROW_HEIGHT);
+    // The maximum observed count, not the last call: React's render order is
+    // not a guarantee, and an at(-1) assertion flakes intermittently.
+    const observedCounts = useVirtualizerMock.mock.calls.map((call) => call[0].count);
+    expect(Math.max(...observedCounts)).toBe(sampleRows.length);
+    expect(useVirtualizerMock.mock.calls[0][0].estimateSize()).toBe(ROW_HEIGHT);
   });
 
   test("only the virtual window becomes DOM, sized by the total", async () => {
@@ -183,6 +195,123 @@ describe("DataGrid sorting", () => {
   });
 });
 
+describe("DataGrid keyboard operation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prepareReadyGrid();
+  });
+
+  test("a sort header is operable by keyboard alone", async () => {
+    const user = userEvent.setup();
+    renderGrid();
+    await screen.findByRole("table", { name: "Dataset rows" });
+
+    const header = headerButton("object");
+    header.focus();
+    expect(header).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(findHeader(/object/)).toHaveAttribute("aria-sort", "ascending"));
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(findHeader(/object/)).toHaveAttribute("aria-sort", "descending"));
+  });
+
+  test("Escape closes the filter menu and returns focus to its trigger", async () => {
+    const user = userEvent.setup();
+    renderGrid();
+    await screen.findByRole("table", { name: "Dataset rows" });
+
+    const trigger = screen.getByRole("button", { name: "Filter by cd3" });
+    trigger.focus();
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByRole("radio", { name: "True" })).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("radio", { name: "True" })).toBeNull());
+    expect(trigger).toHaveFocus();
+  });
+});
+
+describe("DataGrid infinite scroll", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prepareReadyGrid();
+  });
+
+  test("two scroll events while a page is in flight fetch it once", async () => {
+    renderGrid();
+    await screen.findByRole("table", { name: "Dataset rows" });
+
+    vi.mocked(materializeDataset).mockResolvedValue(593005);
+    let resolvePage: (value: { rows: Record<string, unknown>[] }) => void = () => {};
+    vi.mocked(readDatasetPage).mockReturnValueOnce(
+      new Promise<{ rows: Record<string, unknown>[] }>((resolve) => {
+        resolvePage = resolve;
+      }) as never,
+    );
+
+    const scroller = document.querySelector(".h-full.overflow-auto") as HTMLElement;
+    expect(scroller).not.toBeNull();
+    const before = vi.mocked(readDatasetPage).mock.calls.length;
+
+    scroller.dispatchEvent(new Event("scroll"));
+    scroller.dispatchEvent(new Event("scroll"));
+
+    expect(vi.mocked(readDatasetPage).mock.calls.length - before).toBe(1);
+
+    resolvePage({ rows: sampleRows });
+  });
+});
+
+describe("DataGrid CSV", () => {
+  test("a CSV dataset loads rather than failing schema extraction", async () => {
+    vi.clearAllMocks();
+    const csvId = "conn-1/results.csv";
+    const csvRef = {
+      resourceId: csvId,
+      s3Uri: "s3://bucket/results.csv",
+      fileType: "CSV",
+      sourceSql: "read_csv_auto('s3://bucket/results.csv', comment = '#')",
+      ordinal: "__rn",
+    };
+    vi.mocked(resolveDataset).mockReturnValue(csvRef);
+    vi.mocked(getGridSchema).mockResolvedValue({
+      columns: sampleColumns,
+      totalRows: 3,
+      fileSizeBytes: null,
+      dataset: csvRef,
+    });
+    vi.mocked(materializeDataset).mockResolvedValue(3);
+    vi.mocked(readDatasetPage).mockResolvedValue(datasetPage(sampleRows));
+
+    render(<DataGrid resourceId={csvId} />);
+
+    expect(await screen.findByRole("table", { name: "Dataset rows" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/CSV files are slow to query/)).toBeInTheDocument();
+  });
+
+  test("the convert affordance stays reachable when a CSV fails to load", async () => {
+    vi.clearAllMocks();
+    vi.mocked(resolveDataset).mockReturnValue({
+      resourceId: "conn-1/broken.csv",
+      s3Uri: "s3://bucket/broken.csv",
+      fileType: "CSV",
+      sourceSql: "read_csv_auto('s3://bucket/broken.csv')",
+      ordinal: "__rn",
+    });
+    vi.mocked(getGridSchema).mockRejectedValue(new Error("bad header"));
+
+    render(<DataGrid resourceId="conn-1/broken.csv" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("bad header");
+    expect(screen.getByRole("button", { name: "Convert to Parquet" })).toBeInTheDocument();
+  });
+});
+
 describe("DataGrid concurrency", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -252,6 +381,33 @@ describe("DataGrid filters", () => {
     );
   });
 
+  test("a numeric column offers the null test and pushes it down", async () => {
+    const user = userEvent.setup();
+    renderGrid();
+    await screen.findByRole("table", { name: "Dataset rows" });
+
+    await user.click(screen.getByRole("button", { name: "Filter by x" }));
+
+    const operator = screen.getByRole("combobox", { name: "Operator for x" });
+    const options = within(operator)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    expect(options).toEqual(["=", "≠", ">", "≥", "<", "≤", "between", "is empty", "is not empty"]);
+
+    await user.selectOptions(operator, "is-null");
+
+    await waitFor(
+      () =>
+        expect(lastFilters()).toEqual([
+          { column: "x", filter: { kind: "number", operator: "is-null", value: "" } },
+        ]),
+      { timeout: 3000 },
+    );
+
+    // The value inputs disappear: the null test takes no operand.
+    expect(screen.queryByRole("spinbutton", { name: "Filter value for x" })).toBeNull();
+  });
+
   test("a numeric filter composes and Clear all filters drops every filter", async () => {
     const user = userEvent.setup();
     renderGrid();
@@ -289,11 +445,13 @@ describe("DataGrid SQL query mode", () => {
 
   test("a scalar result renders as a summary line, not a table row", async () => {
     const user = userEvent.setup();
-    vi.mocked(runGridQuery).mockResolvedValue({
-      columns: [{ name: "count_star()", type: "BIGINT" }],
-      rows: [{ "count_star()": 32804n }],
-      totalRows: 1,
-    });
+    vi.mocked(runGridQuery).mockResolvedValue(
+      queryResult({
+        columns: [{ name: "count_star()", type: "BIGINT" }],
+        rows: [{ "count_star()": 32804n }],
+        totalRows: 1,
+      }),
+    );
 
     renderGrid();
     await openSqlToolbar(user);
@@ -311,14 +469,16 @@ describe("DataGrid SQL query mode", () => {
 
   test("a tabular query result renders in the grid without the __rn ordinal", async () => {
     const user = userEvent.setup();
-    vi.mocked(runGridQuery).mockResolvedValue({
-      columns: [
-        { name: "object", type: "BIGINT" },
-        { name: "x", type: "DOUBLE" },
-      ],
-      rows: [{ object: 5n, x: 4099 }],
-      totalRows: 1,
-    });
+    vi.mocked(runGridQuery).mockResolvedValue(
+      queryResult({
+        columns: [
+          { name: "object", type: "BIGINT" },
+          { name: "x", type: "DOUBLE" },
+        ],
+        rows: [{ object: 5n, x: 4099 }],
+        totalRows: 1,
+      }),
+    );
 
     renderGrid();
     await openSqlToolbar(user);
@@ -343,14 +503,16 @@ describe("DataGrid SQL query mode", () => {
 
   test("a leaked internal ordinal column is never shown to the user", async () => {
     const user = userEvent.setup();
-    vi.mocked(runGridQuery).mockResolvedValue({
-      columns: [
-        { name: "__rn", type: "BIGINT" },
-        { name: "object", type: "BIGINT" },
-      ],
-      rows: [{ object: 5n }],
-      totalRows: 1,
-    });
+    vi.mocked(runGridQuery).mockResolvedValue(
+      queryResult({
+        columns: [
+          { name: "__rn", type: "BIGINT" },
+          { name: "object", type: "BIGINT" },
+        ],
+        rows: [{ object: 5n }],
+        totalRows: 1,
+      }),
+    );
 
     renderGrid();
     await openSqlToolbar(user);
@@ -366,11 +528,13 @@ describe("DataGrid SQL query mode", () => {
 
   test("the metadata lines describe the query result, with correct pluralisation", async () => {
     const user = userEvent.setup();
-    vi.mocked(runGridQuery).mockResolvedValue({
-      columns: [{ name: "object", type: "BIGINT" }],
-      rows: [{ object: 5n }],
-      totalRows: 1,
-    });
+    vi.mocked(runGridQuery).mockResolvedValue(
+      queryResult({
+        columns: [{ name: "object", type: "BIGINT" }],
+        rows: [{ object: 5n }],
+        totalRows: 1,
+      }),
+    );
 
     renderGrid();
     await openSqlToolbar(user);
@@ -421,11 +585,13 @@ describe("DataGrid SQL query mode", () => {
 
   test("an empty result renders the empty state, not an error", async () => {
     const user = userEvent.setup();
-    vi.mocked(runGridQuery).mockResolvedValue({
-      columns: [{ name: "object", type: "BIGINT" }],
-      rows: [],
-      totalRows: 0,
-    });
+    vi.mocked(runGridQuery).mockResolvedValue(
+      queryResult({
+        columns: [{ name: "object", type: "BIGINT" }],
+        rows: [],
+        totalRows: 0,
+      }),
+    );
 
     renderGrid();
     await openSqlToolbar(user);
@@ -442,11 +608,13 @@ describe("DataGrid SQL query mode", () => {
 
   test("query mode offers a way back to the full dataset", async () => {
     const user = userEvent.setup();
-    vi.mocked(runGridQuery).mockResolvedValue({
-      columns: [{ name: "object", type: "BIGINT" }],
-      rows: [{ object: 5n }],
-      totalRows: 1,
-    });
+    vi.mocked(runGridQuery).mockResolvedValue(
+      queryResult({
+        columns: [{ name: "object", type: "BIGINT" }],
+        rows: [{ object: 5n }],
+        totalRows: 1,
+      }),
+    );
 
     renderGrid();
     await openSqlToolbar(user);
@@ -463,7 +631,7 @@ describe("DataGrid states", () => {
   test("an initial load failure shows a retryable error", async () => {
     vi.clearAllMocks();
     prepareReadyGrid();
-    vi.mocked(getParquetTopLevelSchema).mockRejectedValue(new Error("access denied"));
+    vi.mocked(getGridSchema).mockRejectedValue(new Error("access denied"));
 
     renderGrid();
 
@@ -485,6 +653,31 @@ describe("DataGrid states", () => {
     expect(await screen.findByText(/Could not refresh this view/)).toBeInTheDocument();
     expect(screen.getByText("The rows below are stale.")).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Dataset rows" })).toBeInTheDocument();
+  });
+
+  test("the counter uses the documented unfiltered and filtered wording", async () => {
+    vi.clearAllMocks();
+    prepareReadyGrid();
+    const user = userEvent.setup();
+    renderGrid();
+    await screen.findByRole("table", { name: "Dataset rows" });
+
+    // Two rows are loaded out of the file's 593,005.
+    await waitFor(() =>
+      expect(screen.getByText("Showing 1–2 of 593,005 rows")).toBeInTheDocument(),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Filter by cd3" }));
+    await user.click(screen.getByRole("radio", { name: "True" }));
+
+    vi.mocked(materializeDataset).mockResolvedValue(137635);
+    await waitFor(
+      () =>
+        expect(
+          screen.getByText("Showing 1–2 of 137,635 filtered rows (of 593,005)"),
+        ).toBeInTheDocument(),
+      { timeout: 3000 },
+    );
   });
 
   test("announces the sort result through a live region", async () => {

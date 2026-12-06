@@ -19,7 +19,12 @@ const OPERATOR_LABELS: Record<NumericFilterOperator, string> = {
   "<": "<",
   "<=": "≤",
   between: "between",
+  "is-null": "is empty",
+  "is-not-null": "is not empty",
 };
+
+/** Operators that take no value, so their inputs are not rendered. */
+const NULL_OPERATORS = new Set<NumericFilterOperator>(["is-null", "is-not-null"]);
 
 const BOOLEAN_OPTIONS = [
   { value: "true", label: "True" },
@@ -31,6 +36,11 @@ const isEmptyFilter = (filter: GridFilter | undefined): boolean => {
   if (!filter) return true;
   if (filter.kind === "text") return filter.value.trim() === "";
   if (filter.kind === "boolean") return filter.value === "any";
+  if (filter.operator === "is-null" || filter.operator === "is-not-null") return false;
+  if (filter.operator === "between") {
+    // A range constrains only once both bounds are entered.
+    return filter.value.trim() === "" || (filter.upperValue ?? "").trim() === "";
+  }
   return filter.value.trim() === "";
 };
 
@@ -139,25 +149,27 @@ export function ColumnFilterMenu({
                   </option>
                 ))}
               </select>
-              <Input
-                size="sm"
-                type="number"
-                aria-label={`Filter value for ${columnLabel}`}
-                placeholder="Value"
-                value={numericFilter?.value ?? ""}
-                onChange={(value) => {
-                  if (value.trim() === "" && operator !== "between") {
-                    setFilter(undefined);
-                    return;
-                  }
-                  setFilter({
-                    kind: "number",
-                    operator,
-                    value,
-                    upperValue: numericFilter?.upperValue,
-                  });
-                }}
-              />
+              {!NULL_OPERATORS.has(operator) && (
+                <Input
+                  size="sm"
+                  type="number"
+                  aria-label={`Filter value for ${columnLabel}`}
+                  placeholder="Value"
+                  value={numericFilter?.value ?? ""}
+                  onChange={(value) => {
+                    if (value.trim() === "" && operator !== "between") {
+                      setFilter(undefined);
+                      return;
+                    }
+                    setFilter({
+                      kind: "number",
+                      operator,
+                      value,
+                      upperValue: numericFilter?.upperValue,
+                    });
+                  }}
+                />
+              )}
               {operator === "between" && (
                 <Input
                   size="sm"

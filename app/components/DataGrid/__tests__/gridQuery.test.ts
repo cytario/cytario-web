@@ -13,6 +13,7 @@ import {
   buildSourceSql,
   buildTableExistsSql,
   buildWhereClause,
+  ALLOWED_STATEMENT_KEYWORDS,
   classifyStatement,
   describeQueryError,
   findForbiddenKeyword,
@@ -25,6 +26,7 @@ import {
   isStructColumnType,
   isTextColumnType,
   nextSort,
+  resolveOrdinal,
   QUERY_TABLE,
   splitSingleStatement,
 } from "../gridQuery";
@@ -32,7 +34,7 @@ import {
 const source = `read_parquet('s3://bucket/oracle%file.parquet')`;
 
 describe("statement allowlist", () => {
-  test.each(["SELECT", "WITH", "DESCRIBE", "SUMMARIZE", "EXPLAIN"])(
+  test.each(["SELECT", "WITH", "DESCRIBE", "SUMMARIZE"])(
     "accepts a leading %s statement",
     (keyword) => {
       const result = classifyStatement(`${keyword} 1`);
@@ -58,6 +60,31 @@ describe("statement allowlist", () => {
       false,
     );
     expect(classifyStatement("EXPLAIN ANALYZE INSERT INTO t VALUES (1)").ok).toBe(false);
+  });
+
+  test("the masker cannot admit a literal form it does not model", () => {
+    // These desynchronize a quote/comment scanner (E'' backslash escapes and
+    // $$ dollar quoting). Text-level admission alone cannot be trusted for
+    // them — runGridQuery also requires DuckDB's own single-statement prepare.
+    const payloads = [
+      `SELECT E'\\'' AS x) AS __query; DELETE FROM guard; CREATE TEMP TABLE z AS SELECT 1 AS y --'`,
+      "SELECT 1; DELETE FROM guard",
+      "$$a;b$$ AS s; DELETE FROM guard",
+    ];
+
+    for (const payload of payloads) {
+      const classified = classifyStatement(payload);
+      if (classified.ok) {
+        // If text admission passes, the payload must still be a single
+        // statement — the prepare gate is what refuses it otherwise.
+        expect(splitSingleStatement(classified.sql).ok).toBe(true);
+      }
+    }
+  });
+
+  test("EXPLAIN is no longer admitted: it cannot execute in the result wrapper", () => {
+    expect(ALLOWED_STATEMENT_KEYWORDS).not.toContain("EXPLAIN");
+    expect(classifyStatement("EXPLAIN SELECT 1").ok).toBe(false);
   });
 
   test("strips a trailing semicolon", () => {
@@ -173,6 +200,55 @@ describe("per-type filter predicates", () => {
     ).toThrow(/"1; DROP TABLE t" is not a number/);
   });
 
+  test("a range with only a lower bound does not constrain or throw", () => {
+    expect(buildFilterPredicate("x", { kind: "number", operator: "between", value: "5" })).toBe("");
+    expect(
+      buildFilterPredicate("x", {
+        kind: "number",
+        operator: "between",
+        value: "5",
+        upperValue: "   ",
+      }),
+    ).toBe("");
+  });
+
+  test("range bounds are compared numerically, not lexically", () => {
+    // "9" > "10" as strings, which would invert the range.
+    expect(
+      buildFilterPredicate("x", {
+        kind: "number",
+        operator: "between",
+        value: "9",
+        upperValue: "10",
+      }),
+    ).toBe(`"x" BETWEEN 9 AND 10`);
+    expect(
+      buildFilterPredicate("x", {
+        kind: "number",
+        operator: "between",
+        value: "2.5",
+        upperValue: "10",
+      }),
+    ).toBe(`"x" BETWEEN 2.5 AND 10`);
+    expect(
+      buildFilterPredicate("x", {
+        kind: "number",
+        operator: "between",
+        value: "10",
+        upperValue: "9",
+      }),
+    ).toBe(`"x" BETWEEN 9 AND 10`);
+  });
+
+  test("the numeric null test needs no value", () => {
+    expect(buildFilterPredicate("x", { kind: "number", operator: "is-null", value: "" })).toBe(
+      `"x" IS NULL`,
+    );
+    expect(buildFilterPredicate("x", { kind: "number", operator: "is-not-null", value: "" })).toBe(
+      `"x" IS NOT NULL`,
+    );
+  });
+
   test("filters compose with AND", () => {
     expect(
       buildWhereClause([
@@ -192,7 +268,7 @@ describe("materialization, paging and count SQL", () => {
     expect(buildDatasetMaterializationSql({ sourceSql: source, createView: true })).toBe(
       [
         `CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ${source}`,
-        `CREATE OR REPLACE TEMP TABLE grid_rows AS SELECT row_number() OVER () AS __rn, * FROM (SELECT * FROM ${source}) AS __rows`,
+        `CREATE OR REPLACE TEMP TABLE grid_rows AS SELECT row_number() OVER () AS "__rn", * FROM (SELECT * FROM ${source}) AS __rows`,
       ].join(";\n"),
     );
   });
@@ -205,13 +281,13 @@ describe("materialization, paging and count SQL", () => {
     });
 
     expect(sql).toContain(`WHERE "marker_positive_pd-1" = TRUE`);
-    expect(sql).toContain(`row_number() OVER (ORDER BY "object" DESC NULLS LAST) AS __rn`);
+    expect(sql).toContain(`row_number() OVER (ORDER BY "object" DESC NULLS LAST) AS "__rn"`);
     expect(sql).not.toContain("CREATE OR REPLACE TEMP VIEW");
   });
 
   test("paging excludes the ordinal but still orders by it, with bound params", () => {
     expect(buildPageSql("grid_rows")).toBe(
-      `SELECT * EXCLUDE (__rn) FROM "grid_rows" ORDER BY __rn LIMIT $1 OFFSET $2`,
+      `SELECT * EXCLUDE ("__rn") FROM "grid_rows" ORDER BY "__rn" LIMIT $1 OFFSET $2`,
     );
     expect(buildPageSql(QUERY_TABLE)).not.toContain("SELECT *,");
   });
@@ -234,14 +310,37 @@ describe("materialization, paging and count SQL", () => {
 
   test("DESCRIBE of a grid table describes the page projection, not `__rn`", () => {
     expect(buildDescribePageSql(QUERY_TABLE)).toBe(
-      `DESCRIBE SELECT * EXCLUDE (__rn) FROM "${QUERY_TABLE}"`,
+      `DESCRIBE SELECT * EXCLUDE ("__rn") FROM "${QUERY_TABLE}"`,
     );
     expect(buildDescribeSourceSql("grid_rows")).toBe("DESCRIBE SELECT * FROM grid_rows");
   });
 
   test("a user query materializes without re-running on paging", () => {
     expect(buildQueryMaterializationSql("SELECT 1")).toBe(
-      `CREATE OR REPLACE TEMP TABLE grid_query_rows AS SELECT row_number() OVER () AS __rn, * FROM (SELECT 1) AS __query`,
+      `CREATE OR REPLACE TEMP TABLE grid_query_rows AS SELECT row_number() OVER () AS "__rn", * FROM (SELECT 1) AS __query`,
+    );
+  });
+});
+
+describe("internal ordinal collision", () => {
+  test("a file already carrying __rn gets a free ordinal name", () => {
+    expect(resolveOrdinal(["object", "x"])).toBe("__rn");
+    expect(resolveOrdinal(["object", "__rn"])).toBe("__rn_");
+    expect(resolveOrdinal(["__rn", "__rn_"])).toBe("__rn__");
+  });
+
+  test("the chosen ordinal threads through every builder", () => {
+    expect(buildPageSql("grid_rows", "__rn_")).toBe(
+      `SELECT * EXCLUDE ("__rn_") FROM "grid_rows" ORDER BY "__rn_" LIMIT $1 OFFSET $2`,
+    );
+    expect(buildDescribePageSql(QUERY_TABLE, "__rn_")).toBe(
+      `DESCRIBE SELECT * EXCLUDE ("__rn_") FROM "${QUERY_TABLE}"`,
+    );
+    expect(buildQueryMaterializationSql("SELECT 1", "__rn_")).toContain(
+      `row_number() OVER () AS "__rn_"`,
+    );
+    expect(buildDatasetMaterializationSql({ sourceSql: source, ordinal: "__rn_" })).toContain(
+      `row_number() OVER () AS "__rn_"`,
     );
   });
 });

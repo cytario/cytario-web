@@ -41,11 +41,21 @@ interface DataGridTableProps {
   hasMore?: boolean;
   onLoadMore?: () => void;
   isStale?: boolean;
+  /** Internal display-order column; its value is the row's stable identity. */
+  ordinal?: string;
   /** Scroll resets to the top whenever this key changes, before rows swap. */
   scrollResetKey: string;
 }
 
 const columnLabel = (name: string) => name.replace(/^marker_positive_/, "");
+
+const RENAMED_HASH_COLUMN = "column:#";
+
+/** File column behind a table column id (see the `#` disambiguation). */
+const findColumn = (columns: ParquetColumn[], columnId: string) => {
+  const name = columnId === RENAMED_HASH_COLUMN ? "#" : columnId;
+  return columns.find((column) => column.name === name);
+};
 
 const filterKindFor = (column: ParquetColumn): GridFilter["kind"] | null => {
   if (!isFilterableColumnType(column.type)) return null;
@@ -78,6 +88,7 @@ export function DataGridTable({
   hasMore = false,
   onLoadMore,
   isStale = false,
+  ordinal,
   scrollResetKey,
 }: DataGridTableProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -88,25 +99,32 @@ export function DataGridTable({
       columnHelper.display({
         id: "#",
         header: "#",
-        cell: (info) => info.row.index + 1,
+        cell: (info) =>
+          ordinal === undefined
+            ? info.row.index + 1
+            : (info.row.original[ordinal] ?? info.row.index + 1),
       }),
       ...columns.map((column) =>
         columnHelper.accessor((row) => row[column.name], {
-          id: column.name,
+          // A file column may literally be called "#"; the display rank keeps
+          // that id, so the data column is disambiguated.
+          id: column.name === "#" ? "column:#" : column.name,
           header: columnLabel(column.name),
           cell: (info) => renderValue(info.getValue(), column.type),
         }),
       ),
     ],
-    [columns, columnHelper],
+    [columns, columnHelper, ordinal],
   );
 
   const table = useTable({
     features,
     data: rows,
     columns: tableColumns,
-    // Display rank, so a page appended below keeps counting up.
-    getRowId: (_row, index) => String(index),
+    // The ordinal is unique within a generation and survives appended pages and
+    // a replaced page one; an index collides across both.
+    getRowId: (row, index) =>
+      ordinal === undefined ? String(index) : String(row[ordinal] ?? index),
     state: { sorting: sort ? [{ id: sort.columnId, desc: sort.direction === "desc" }] : [] },
     enableSortingRemoval: false,
     manualSorting: true,
@@ -153,7 +171,7 @@ export function DataGridTable({
           {table.getHeaderGroups().map((headerGroup) => (
             <tr key={headerGroup.id} className="grid" style={{ gridTemplateColumns }}>
               {headerGroup.headers.map((header) => {
-                const column = columns.find((candidate) => candidate.name === header.id);
+                const column = findColumn(columns, header.id);
                 const sorted = header.column.getIsSorted();
                 const label = column ? columnLabel(column.name) : header.id;
                 const sortable =
@@ -178,7 +196,7 @@ export function DataGridTable({
                       {sortable ? (
                         <button
                           type="button"
-                          onClick={() => onSort?.(header.id)}
+                          onClick={() => onSort?.(column?.name ?? header.id)}
                           className="
                             flex min-w-0 items-center gap-1 rounded-sm text-left
                             hover:text-muted-foreground
@@ -208,8 +226,8 @@ export function DataGridTable({
                         <ColumnFilterMenu
                           columnLabel={label}
                           filterKind={filterKind}
-                          filter={filters?.[header.id]}
-                          onChange={(filter) => onFilterChange(header.id, filter)}
+                          filter={filters?.[column?.name ?? header.id]}
+                          onChange={(filter) => onFilterChange(column?.name ?? header.id, filter)}
                         />
                       )}
                     </div>
@@ -237,7 +255,7 @@ export function DataGridTable({
                 }}
               >
                 {row.getVisibleCells().map((cell) => {
-                  const column = columns.find((candidate) => candidate.name === cell.column.id);
+                  const column = findColumn(columns, cell.column.id);
                   const isNumeric = column ? isNumericColumnType(column.type) : false;
                   return (
                     <td

@@ -12,7 +12,6 @@ import {
 
 import { DataGridTable } from "./DataGridTable";
 import { formatCellValue } from "./formatCellValue";
-import { getParquetTopLevelSchema } from "./getParquetSchema";
 import type { ParquetColumn } from "./getParquetSchema";
 import {
   getGridSchema,
@@ -46,12 +45,16 @@ interface DatasetState {
   filteredRows: number;
   fileSizeBytes: number | null;
   rows: Record<string, unknown>[];
+  /** Collision-free display-order ordinal for this file. */
+  ordinal: string;
 }
 
 interface QueryState {
   columns: ParquetColumn[];
   rows: Record<string, unknown>[];
   totalRows: number;
+  /** Display-order ordinal this result was materialized with. */
+  ordinal: string;
   loadedPages: number;
   /** Set when the result is a single scalar — shown as a summary line. */
   scalarResult: string | null;
@@ -76,6 +79,7 @@ type GridAction =
       columns: ParquetColumn[];
       totalRows: number;
       fileSizeBytes: number | null;
+      ordinal: string;
     }
   | { type: "pageLoaded"; rows: Record<string, unknown>[]; filteredRows: number; replace: boolean }
   | { type: "refetchError"; message: string }
@@ -88,6 +92,7 @@ type GridAction =
       columns: ParquetColumn[];
       rows: Record<string, unknown>[];
       totalRows: number;
+      ordinal: string;
       scalarResult: string | null;
     }
   | { type: "queryPageLoaded"; rows: Record<string, unknown>[] }
@@ -120,6 +125,7 @@ function gridReducer(state: GridState, action: GridAction): GridState {
           totalRows: action.totalRows,
           filteredRows: action.totalRows,
           fileSizeBytes: action.fileSizeBytes,
+          ordinal: action.ordinal,
           rows: [],
         },
       };
@@ -157,6 +163,7 @@ function gridReducer(state: GridState, action: GridAction): GridState {
           columns: action.columns,
           rows: action.rows,
           totalRows: action.totalRows,
+          ordinal: action.ordinal,
           loadedPages: 1,
           scalarResult: action.scalarResult,
         },
@@ -202,8 +209,10 @@ const pluralRows = (value: number) => `${formatCount(value)} ${value === 1 ? "ro
 function rangeLabel(filteredRows: number, loadedRows: number, totalRows: number) {
   if (filteredRows === 0) return `No matching rows (of ${formatCount(totalRows)})`;
   const shown = Math.min(loadedRows, filteredRows);
-  const suffix = filteredRows === totalRows ? "" : ` (of ${formatCount(totalRows)} in the file)`;
-  return `Showing 1–${formatCount(shown)} of ${formatCount(filteredRows)} rows${suffix}`;
+  const isFiltered = filteredRows !== totalRows;
+  return isFiltered
+    ? `Showing 1–${formatCount(shown)} of ${formatCount(filteredRows)} filtered rows (of ${formatCount(totalRows)})`
+    : `Showing 1–${formatCount(shown)} of ${formatCount(totalRows)} rows`;
 }
 
 export const DataGrid = ({ resourceId }: { resourceId: string }) => {
@@ -220,6 +229,12 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
 
   const datasetRef = useRef<DatasetRef | null>(null);
   const epochRef = useRef(0);
+  // Two scroll events can land before the first page resolves; without a guard
+  // both read the same offset and append the page twice.
+  const isFetchingMoreRef = useRef(false);
+  // The scroll handler is not re-created on every page append, so it reads the
+  // loaded count from a ref kept in sync after each render.
+  const loadedRowCountRef = useRef(0);
   const activeFilterCount = Object.keys(appliedFilters).length;
 
   // Typing in a filter menu is debounced; sorting applies on click. Comparing
@@ -280,15 +295,17 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
   const openDataset = useCallback(async () => {
     dispatch({ type: "loadStart" });
     try {
-      const dataset = resolveDataset(resourceId);
-      const schema = await getParquetTopLevelSchema(resourceId);
-      const gridSchema = await getGridSchema(dataset);
-      datasetRef.current = dataset;
+      const initial = resolveDataset(resourceId);
+      // `getGridSchema` DESCRIBEs the source expression, which serves both
+      // Parquet and CSV; `getParquetTopLevelSchema` rejects CSV outright.
+      const gridSchema = await getGridSchema(initial);
+      datasetRef.current = gridSchema.dataset;
       dispatch({
         type: "datasetLoaded",
-        columns: schema,
+        columns: gridSchema.columns,
         totalRows: gridSchema.totalRows,
         fileSizeBytes: gridSchema.fileSizeBytes,
+        ordinal: gridSchema.dataset.ordinal,
       });
     } catch (error) {
       datasetRef.current = null;
@@ -309,29 +326,46 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
     void loadDataset(false);
   }, [isReady, loadDataset]);
 
+  const renderedRowCount = state.query?.rows.length ?? state.dataset?.rows.length ?? 0;
+  useEffect(() => {
+    loadedRowCountRef.current = renderedRowCount;
+  }, [renderedRowCount]);
+
   const loadMore = useCallback(async () => {
     const dataset = datasetRef.current;
-    if (!dataset) return;
-    const epoch = epochRef.current;
+    if (!dataset || isFetchingMoreRef.current) return;
 
-    if (state.query) {
-      if (state.query.loadedPages * PAGE_SIZE >= state.query.totalRows) return;
-      const page = await readQueryPage(dataset, state.query.loadedPages * PAGE_SIZE, PAGE_SIZE);
-      if (epoch !== epochRef.current) return;
-      dispatch({ type: "queryPageLoaded", rows: page.rows });
+    const query = state.query;
+    if (query) {
+      if (query.rows.length >= query.totalRows) return;
+      isFetchingMoreRef.current = true;
+      const epoch = epochRef.current;
+      try {
+        const page = await readQueryPage(dataset, query.rows.length, PAGE_SIZE, query.ordinal);
+        if (epoch !== epochRef.current) return;
+        dispatch({ type: "queryPageLoaded", rows: page.rows });
+      } finally {
+        isFetchingMoreRef.current = false;
+      }
       return;
     }
-    if (!state.dataset) return;
-    if (state.dataset.rows.length >= state.dataset.filteredRows) return;
 
-    const page = await readDatasetPage(dataset, state.dataset.rows.length, PAGE_SIZE);
-    if (epoch !== epochRef.current) return;
-    dispatch({
-      type: "pageLoaded",
-      rows: page.rows,
-      filteredRows: state.dataset.filteredRows,
-      replace: false,
-    });
+    const loaded = loadedRowCountRef.current;
+    if (!state.dataset || loaded >= state.dataset.filteredRows) return;
+    isFetchingMoreRef.current = true;
+    const epoch = epochRef.current;
+    try {
+      const page = await readDatasetPage(dataset, loaded, PAGE_SIZE);
+      if (epoch !== epochRef.current) return;
+      dispatch({
+        type: "pageLoaded",
+        rows: page.rows,
+        filteredRows: state.dataset.filteredRows,
+        replace: false,
+      });
+    } finally {
+      isFetchingMoreRef.current = false;
+    }
   }, [state.dataset, state.query]);
 
   const runQuery = useCallback(async () => {
@@ -362,6 +396,7 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
           columns: result.columns,
           rows: result.rows,
           totalRows: result.totalRows,
+          ordinal: result.ordinal,
           scalarResult: scalar,
         });
       });
@@ -403,11 +438,23 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
 
   if (state.status === "loadError" || !state.dataset) {
     return (
-      <div className="flex flex-col items-start gap-3 p-4" role="alert">
-        <p className="text-destructive">Could not load this dataset: {state.loadError}</p>
-        <Button variant="secondary" iconLeft="RotateCw" onPress={() => void openDataset()}>
-          Retry
-        </Button>
+      <div className="flex h-full flex-col">
+        {isCsv && (
+          <header className="flex items-center justify-between gap-2 border-b border-warning-border bg-warning-surface p-4 text-warning-surface-foreground">
+            <span className="text-sm">
+              CSV files are slow to query. Convert to Parquet for better performance.
+            </span>
+            <Button onPress={() => openModal("convert-overlay", { source: resourceId })}>
+              Convert to Parquet
+            </Button>
+          </header>
+        )}
+        <div className="flex flex-col items-start gap-3 p-4" role="alert">
+          <p className="text-destructive">Could not load this dataset: {state.loadError}</p>
+          <Button variant="secondary" iconLeft="RotateCw" onPress={() => void openDataset()}>
+            Retry
+          </Button>
+        </div>
       </div>
     );
   }
@@ -571,6 +618,7 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
             hasMore={visibleRows.length < visibleTotal}
             onLoadMore={() => void loadMore()}
             isStale={isPending}
+            ordinal={isQueryMode ? query.ordinal : state.dataset.ordinal}
             scrollResetKey={isQueryMode ? `query-${query.totalRows}` : stateKey}
           />
         )}

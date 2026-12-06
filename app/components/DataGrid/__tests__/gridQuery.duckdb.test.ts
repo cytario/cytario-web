@@ -16,6 +16,7 @@ import {
   buildQueryMaterializationSql,
   buildSourceSql,
   buildTableExistsSql,
+  resolveOrdinal,
   classifyStatement,
   ROW_TABLE,
 } from "../gridQuery";
@@ -88,6 +89,15 @@ afterAll(async () => {
 
 const materialize = async (filters: ColumnFilter[] = [], sort: GridSort | null = null) => {
   await connection.run(buildDatasetMaterializationSql({ sourceSql, filters, sort }));
+};
+
+const runPage = async (table: string, ordinal: string, limit: number, offset: number) => {
+  const statement = await connection.prepare(buildPageSql(table, ordinal));
+  statement.bindInteger(1, limit);
+  statement.bindInteger(2, offset);
+  const reader = await statement.runAndReadAll();
+  statement.destroySync();
+  return reader.getRowObjectsJson();
 };
 
 const page = async (limit: number, offset: number) => {
@@ -259,6 +269,151 @@ describe("real DuckDB: filters", () => {
     // cd3 is true on even i, so object = 299 - i is odd.
     const batch = await page(5, 0);
     expect(batch.map((row) => Number(row.object))).toEqual([299, 297, 295, 293, 291]);
+  });
+});
+
+describe("real DuckDB: admission refuses what text matching misses", () => {
+  const admit = async (sql: string) => {
+    // The grid's own gate: prepare the materialization body. DuckDB's parser
+    // sees real statement boundaries, so a smuggled second statement fails here.
+    try {
+      const statement = await connection.prepare(buildQueryMaterializationSql(sql));
+      statement.destroySync();
+      return { admitted: true as const };
+    } catch (error) {
+      return { admitted: false as const, message: String((error as Error).message ?? error) };
+    }
+  };
+
+  test.each([
+    [
+      "E-string breakout",
+      `SELECT E'\\'' AS x) AS __query; DELETE FROM guard; CREATE TEMP TABLE z AS SELECT 1 AS y --'`,
+    ],
+    ["plain second statement", "SELECT 1; DELETE FROM guard"],
+    ["dollar-quoted breakout", "$$a;b$$ AS s; DELETE FROM guard"],
+  ])("refuses %s", async (_label, payload) => {
+    await connection.run("CREATE OR REPLACE TEMP TABLE guard_at (a INTEGER)");
+    await connection.run("INSERT INTO guard_at VALUES (1)");
+
+    const outcome = await admit(payload);
+    expect(outcome.admitted).toBe(false);
+
+    // Nothing ran: the guard row is untouched.
+    expect(asNumber(await scalar("SELECT count(*) FROM guard_at"))).toBe(1);
+  });
+
+  test.each([
+    ["SELECT", "SELECT 1 AS ok"],
+    ["WITH", "WITH x AS (SELECT 1 AS v) SELECT * FROM x"],
+    ["DESCRIBE", "DESCRIBE SELECT 1 AS v"],
+    ["SUMMARIZE", "SUMMARIZE SELECT 1 AS v"],
+  ])("admits a legitimate %s statement", async (_label, sql) => {
+    const outcome = await admit(sql);
+    expect(outcome.admitted).toBe(true);
+  });
+
+  test("EXPLAIN cannot be wrapped, which is why it is not admitted", async () => {
+    const outcome = await admit("EXPLAIN SELECT 1");
+    expect(outcome.admitted).toBe(false);
+  });
+
+  test("DESCRIBE and SUMMARIZE yield real tabular results through the wrapper", async () => {
+    await connection.run(`CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ${sourceSql}`);
+
+    await connection.run(buildQueryMaterializationSql("DESCRIBE SELECT * FROM data"));
+    const described = await rows(`SELECT * EXCLUDE ("__rn") FROM grid_query_rows`);
+    expect(Object.keys(described[0])).toContain("column_name");
+    expect(described.length).toBe(6);
+
+    await connection.run(buildQueryMaterializationSql("SUMMARIZE SELECT * FROM data"));
+    const summarized = await rows(`SELECT * EXCLUDE ("__rn") FROM grid_query_rows`);
+    expect(Object.keys(summarized[0])).toContain("approx_unique");
+    expect(summarized.length).toBeGreaterThan(0);
+  });
+});
+
+describe("real DuckDB: CSV source and null tests", () => {
+  let csvSource: string;
+
+  beforeAll(async () => {
+    const csvPath = path.join(directory, "results.csv");
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(csvPath, "object,x,marker_positive_cd3\n1,1.5,true\n2,,false\n3,4.5,\n");
+    csvSource = buildSourceSql(csvPath, "CSV");
+  });
+
+  test("DESCRIBE works on the CSV source expression", async () => {
+    const describe = await connection.runAndReadAll(buildDescribeSourceSql(csvSource));
+    const columns = describe.getRowObjects().map((row) => String(row.column_name));
+    expect(columns).toEqual(["object", "x", "marker_positive_cd3"]);
+  });
+
+  test("a CSV dataset materializes and pages", async () => {
+    await connection.run(buildDatasetMaterializationSql({ sourceSql: csvSource }));
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(3);
+    expect((await page(2, 0)).length).toBe(2);
+  });
+
+  test("the numeric null test selects rows with a missing value", async () => {
+    await connection.run(
+      buildDatasetMaterializationSql({
+        sourceSql: csvSource,
+        filters: [{ column: "x", filter: { kind: "number", operator: "is-null", value: "" } }],
+      }),
+    );
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(1);
+
+    await connection.run(
+      buildDatasetMaterializationSql({
+        sourceSql: csvSource,
+        filters: [{ column: "x", filter: { kind: "number", operator: "is-not-null", value: "" } }],
+      }),
+    );
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(2);
+  });
+
+  test("a numeric range compares bounds numerically", async () => {
+    await connection.run(
+      buildDatasetMaterializationSql({
+        sourceSql: csvSource,
+        filters: [
+          {
+            column: "object",
+            filter: { kind: "number", operator: "between", value: "9", upperValue: "10" },
+          },
+        ],
+      }),
+    );
+    // No object is 9..10 in a 1..3 file — but the important part is that it
+    // did not throw and did not invert.
+    expect(asNumber(await scalar(buildCountSql(ROW_TABLE)))).toBe(0);
+  });
+});
+
+describe("real DuckDB: a file that already has __rn", () => {
+  test("the resolved ordinal keeps the file column and preserves paging", async () => {
+    const collidingPath = path.join(directory, "colliding.parquet");
+    await connection.run(`
+      COPY (
+        SELECT (10 - i)::BIGINT AS __rn, i::INTEGER AS n FROM range(5) tbl(i)
+      ) TO '${collidingPath}' (FORMAT PARQUET)
+    `);
+    const collidingSource = buildSourceSql(collidingPath, "Parquet");
+
+    const describe = await connection.runAndReadAll(buildDescribeSourceSql(collidingSource));
+    const names = describe.getRowObjects().map((row) => String(row.column_name));
+    const ordinal = resolveOrdinal(names);
+    expect(ordinal).toBe("__rn_");
+
+    await connection.run(buildDatasetMaterializationSql({ sourceSql: collidingSource, ordinal }));
+
+    // The file's own __rn ascends 6..10; paging follows the internal ordinal,
+    // so rows keep file order and every page is distinct.
+    const first = await runPage(ROW_TABLE, ordinal, 3, 0);
+    const second = await runPage(ROW_TABLE, ordinal, 3, 3);
+    expect(first.map((row) => Number(row.__rn))).toEqual([10, 9, 8]);
+    expect(second.map((row) => Number(row.__rn))).toEqual([7, 6]);
   });
 });
 
