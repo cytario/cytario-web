@@ -1,7 +1,12 @@
 import { selectBundle, createWorker, AsyncDuckDB } from "@duckdb/duckdb-wasm";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-import { createDatabase, releaseDatabase, __resetDuckDbHandlesForTests } from "../createDatabase";
+import {
+  createDatabase,
+  createIsolatedDatabase,
+  releaseDatabase,
+  __resetDuckDbHandlesForTests,
+} from "../createDatabase";
 import { getLocalDuckDbBundles } from "../duckdbBundles";
 import mock from "~/utils/__tests__/__mocks__";
 
@@ -267,5 +272,154 @@ describe("DuckDB instance LRU", () => {
     await expect(createDatabase("lru-fail", credentials, undefined)).rejects.toThrow();
     await createDatabase("lru-fail", credentials, undefined);
     expect(created).toBe(2);
+  });
+});
+
+describe("createIsolatedDatabase", () => {
+  const credentials = mock.credentials();
+
+  interface FakeInstance {
+    terminate: ReturnType<typeof vi.fn>;
+    connections: { query: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }[];
+  }
+
+  let instances: FakeInstance[];
+
+  /** Each AsyncDuckDB hands out a fresh connection object per `connect()`. */
+  const buildInstance = (): FakeInstance => {
+    const instance: FakeInstance = { terminate: vi.fn(), connections: [] };
+    instance.connections = [];
+    return instance;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    __resetDuckDbHandlesForTests();
+    instances = [];
+
+    vi.mocked(getLocalDuckDbBundles).mockReturnValue({} as never);
+    vi.mocked(selectBundle).mockResolvedValue({
+      mainWorker: "worker.js",
+      mainModule: "module.wasm",
+      pthreadWorker: "pthread.js",
+    } as never);
+    vi.mocked(createWorker).mockImplementation(async () => ({}) as never);
+    vi.mocked(AsyncDuckDB).mockImplementation(function (this: Record<string, unknown>) {
+      const instance = buildInstance();
+      instances.push(instance);
+      this.instantiate = vi.fn().mockResolvedValue(undefined);
+      this.open = vi.fn().mockResolvedValue(undefined);
+      this.connect = vi.fn(async () => {
+        const connection = { query: vi.fn().mockResolvedValue({}), close: vi.fn() };
+        instance.connections.push(connection);
+        return connection;
+      });
+      this.terminate = instance.terminate;
+    } as never);
+  });
+
+  test("returns a second connection distinct from the pooled one", async () => {
+    const pooled = await createDatabase("iso-same", credentials, undefined);
+    const isolated = await createIsolatedDatabase("iso-same", credentials, undefined);
+
+    expect(isolated).not.toBe(pooled);
+    expect(instances).toHaveLength(1);
+    // pooled + isolated on the same instance
+    expect(instances[0].connections).toHaveLength(2);
+
+    releaseDatabase("iso-same");
+    releaseDatabase("iso-same");
+  });
+
+  test("reuses its connection while the instance lives", async () => {
+    const first = await createIsolatedDatabase("iso-reuse", credentials, undefined);
+    releaseDatabase("iso-reuse");
+    const second = await createIsolatedDatabase("iso-reuse", credentials, undefined);
+    releaseDatabase("iso-reuse");
+
+    expect(second).toBe(first);
+    expect(instances).toHaveLength(1);
+    // exactly two connections total: the pooled one and the isolated one
+    expect(instances[0].connections).toHaveLength(2);
+  });
+
+  test("a resurrected instance has no temp state, so a new connection is made", async () => {
+    // Fill the LRU past its cap so the first instance is evicted.
+    await createDatabase("iso-a", credentials, undefined);
+    releaseDatabase("iso-a");
+    await createIsolatedDatabase("iso-a", credentials, undefined);
+    releaseDatabase("iso-a");
+
+    for (const id of ["iso-b", "iso-c", "iso-d"]) {
+      await createDatabase(id, credentials, undefined);
+      releaseDatabase(id);
+    }
+
+    // Re-requesting the evicted resource rebuilds it from scratch.
+    const rebuilt = await createIsolatedDatabase("iso-a", credentials, undefined);
+    releaseDatabase("iso-a");
+
+    expect(instances.length).toBeGreaterThan(1);
+    const rebuiltInstance = instances.at(-1)!;
+    // a fresh instance: pooled + a brand-new isolated connection
+    expect(rebuiltInstance.connections).toHaveLength(2);
+    expect(rebuilt).toBe(rebuiltInstance.connections[1]);
+  });
+
+  test("a failure after the borrow is taken must not pin the handle", async () => {
+    // The instance initializes fine (so the handle IS cached); only the
+    // isolated connection's own configuration throws. A leaked borrow would
+    // keep the cached handle "in use" forever and eviction would spare it.
+    const terminated: unknown[] = [];
+
+    vi.mocked(AsyncDuckDB).mockImplementation(function (this: Record<string, unknown>) {
+      let connections = 0;
+      this.instantiate = vi.fn().mockResolvedValue(undefined);
+      this.open = vi.fn().mockResolvedValue(undefined);
+      this.connect = vi.fn(async () => {
+        connections += 1;
+        const isIsolated = connections > 1;
+        return {
+          query: vi.fn(async (sql: string) => {
+            if (isIsolated && sql.includes("s3_url_style")) throw new Error("config failed");
+            return {};
+          }),
+          close: vi.fn(),
+        };
+      });
+      this.terminate = vi.fn(async () => {
+        terminated.push(this);
+      });
+    } as never);
+
+    await expect(createIsolatedDatabase("iso-fail", credentials, undefined)).rejects.toThrow(
+      "config failed",
+    );
+
+    // Evict it: three more resources push it out, the fourth forces eviction.
+    for (const id of ["iso-x", "iso-y", "iso-z", "iso-w"]) {
+      await createDatabase(id, credentials, undefined);
+      releaseDatabase(id);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // With a leaked borrow the handle is still "in use", so eviction marks it
+    // evicted-but-alive and never terminates it; nothing gets terminated.
+    expect(terminated.length).toBeGreaterThan(0);
+  });
+
+  test("rotating STS credentials updates the isolated connection too", async () => {
+    const isolated = await createIsolatedDatabase("iso-rotate", credentials, undefined);
+    const query = isolated.query as unknown as ReturnType<typeof vi.fn>;
+    releaseDatabase("iso-rotate");
+
+    const rotated = mock.credentials({ AccessKeyId: "ROTATED", SecretAccessKey: "rotated-secret" });
+    const same = await createIsolatedDatabase("iso-rotate", rotated, undefined);
+    releaseDatabase("iso-rotate");
+
+    expect(same).toBe(isolated);
+    expect(query).toHaveBeenCalledWith(`SET s3_access_key_id='ROTATED'`);
+    expect(query).toHaveBeenCalledWith(`SET s3_secret_access_key='rotated-secret'`);
   });
 });

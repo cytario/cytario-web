@@ -232,10 +232,24 @@ export const createDatabase = async (
  * materialized tables (`CREATE OR REPLACE TEMP …` is session-scoped, so writing
  * it on the pooled connection would collide with overlay queries).
  *
- * `lock_configuration` is deliberately not used: in DuckDB it is a
- * database-level setting, so setting it here would freeze the `SET s3_*`
- * rotation the pooled connection depends on and the app would lose S3 access
- * once the hourly STS credentials expire.
+ * `lock_configuration` is deliberately NOT set here. Measured on the shipped
+ * duckdb-wasm build (v1.4.3, browser bundle): with no lock, the pooled, a
+ * second, and a later-created connection all accept `SET s3_access_key_id`;
+ * after this connection sets `lock_configuration=true`, the pooled
+ * connection's credential re-apply is refused with "the configuration has been
+ * locked". It is therefore a database-level setting, and setting it would
+ * freeze the hourly STS rotation the pooled connection depends on — the app
+ * would lose S3 access once the credentials expire. Read-only enforcement for
+ * user SQL is the statement allowlist plus DuckDB's own single-statement
+ * prepare instead.
+ *
+ * `enable_external_access=false` is likewise not set: it refuses the very
+ * reads the grid performs (`read_parquet`, `read_csv_auto` and
+ * `parquet_file_metadata` on the object all fail with "Permission Error:
+ * Cannot access file"), and it blocks `LOAD` of the httpfs extension.
+ *
+ * Borrow contract: like `createDatabase`, every successful call resolves a
+ * borrow that the caller releases with `releaseDatabase(resourceId)`.
  */
 const isolatedConnections = new WeakMap<DuckDbHandle["db"], DuckDbConnection>();
 
@@ -248,22 +262,29 @@ export const createIsolatedDatabase = async (
 ) => {
   const { db } = await borrowHandle(resourceId, provider);
 
-  let connection = isolatedConnections.get(db);
-  if (!connection) {
-    connection = await db.connect();
-    isolatedConnections.set(db, connection);
-    await configureS3Connection(connection, provider);
-  }
-
-  const appliedKey = credentials?.AccessKeyId ?? ANONYMOUS_S3_KEY_ID;
-  if (isolatedApplications.get(connection) !== appliedKey) {
-    if (credentials) {
-      await applyS3Credentials(connection, credentials);
+  try {
+    let connection = isolatedConnections.get(db);
+    if (!connection) {
+      connection = await db.connect();
+      await configureS3Connection(connection, provider);
+      isolatedConnections.set(db, connection);
     }
-    isolatedApplications.set(connection, appliedKey);
-  }
 
-  return connection;
+    const appliedKey = credentials?.AccessKeyId ?? ANONYMOUS_S3_KEY_ID;
+    if (isolatedApplications.get(connection) !== appliedKey) {
+      if (credentials) {
+        await applyS3Credentials(connection, credentials);
+      }
+      isolatedApplications.set(connection, appliedKey);
+    }
+
+    return connection;
+  } catch (error) {
+    // The borrow is already counted; leaking it pins the handle (and, once
+    // evicted, its worker) in memory for the session.
+    releaseDatabase(resourceId);
+    throw error;
+  }
 };
 
 /**
