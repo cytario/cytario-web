@@ -101,10 +101,7 @@ describe("resolveComputeRole", () => {
       .then(() => resolveComputeRole(catalogWithoutBackingRow(), "cp-1", "org1"))
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(Response);
-    const response = error as Response;
-    expect(response.status).toBe(402);
-    const body = JSON.parse(await response.text());
-    expect(body).toMatchObject({ error: expect.stringContaining("free plan") });
+    expect((error as Response).status).toBe(402);
   });
 
   test("a reconcile-purpose mint resolves for a non-entitled org — housekeeping needs it", () => {

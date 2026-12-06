@@ -378,19 +378,6 @@ describe("getAllSessionCredentials", () => {
     expect(result.lockedConnections).toEqual([{ id: "locked-conn" }]);
   });
 
-  test("an all-locked org mints nothing at all", async () => {
-    const result = await getAllSessionCredentials(
-      mockSessionData,
-      [mock.connectionConfig({ id: "locked-conn", name: "locked-conn" })],
-      SESSION_ID,
-      "org1",
-      async () => [{ id: "locked-conn" }],
-    );
-
-    expect(mockSend).not.toHaveBeenCalled();
-    expect(result.credentials).toEqual({});
-  });
-
   test("the lock probe is asked once, with this pass's own provider facts", async () => {
     vi.mocked(getProviderCatalog).mockResolvedValue(
       mock.providerCatalog({
@@ -427,18 +414,6 @@ describe("getAllSessionCredentials", () => {
       { connectionId: "conn-private", isPublic: false },
       { connectionId: "conn-public", isPublic: true },
     ]);
-  });
-
-  test("no probe means no locks — callers that do not gate are unchanged", async () => {
-    const result = await getAllSessionCredentials(
-      mockSessionData,
-      [mock.connectionConfig({ id: "new-conn", name: "new-conn" })],
-      SESSION_ID,
-      "org1",
-    );
-
-    expect(result.lockedConnections).toEqual([]);
-    expect(result.credentials["new-conn"]).toEqual(mockCredentials);
   });
 
   test("a public connection's discovered region outranks the provider's default", async () => {

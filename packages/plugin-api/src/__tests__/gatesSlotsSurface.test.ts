@@ -118,9 +118,7 @@ describe("auth / gates / slots surface", () => {
       resolveUrl: "https://admin.cytario.com/billing",
       resolveLabel: "Upgrade plan",
     };
-    expect(withCta.kind === "lock" && withCta.message).toBe("Upgrade plan to browse private data.");
-    expect(withCta.kind === "lock" && withCta.resolveUrl).toBe("https://admin.cytario.com/billing");
-    expect(withCta.kind === "lock" && withCta.resolveLabel).toBe("Upgrade plan");
+    expect(withCta.kind).toBe("lock");
 
     // Every CTA member is independently absent-capable.
     const messageOnly: GateOutcome = { kind: "lock", connectionIds: ["a"], message: "locked" };

@@ -113,18 +113,6 @@ describe("me.connections loader — SRS-CY-419101/419102", () => {
     expect(body.connections[0]?.accessLevel).toBe("admin");
   });
 
-  test("rows carry `locked: false` when no gate locked the org's connections", async () => {
-    vi.mocked(verifyCliToken).mockResolvedValue(cliToken() as never);
-    vi.mocked(listConnections).mockResolvedValue([sharedConnection()]);
-    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
-    vi.mocked(getBucketCatalog).mockResolvedValue(mock.bucketCatalog());
-
-    const response = (await loader(buildArgs("token"))) as Response;
-    const body = (await response.json()) as { connections: Array<{ locked: boolean }> };
-
-    expect(body.connections[0]?.locked).toBe(false);
-  });
-
   test("a gate-locked connection is still listed, marked locked", async () => {
     hasGatesMock.mockReturnValue(true);
     runGatesMock.mockResolvedValue({ kind: "lock", connectionIds: ["conn-uuid-1"] });

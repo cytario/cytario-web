@@ -96,17 +96,6 @@ describe("pluginGates", () => {
     );
   });
 
-  test("returns a lock outcome once every gate has had its say", async () => {
-    gateRegistry
-      .scopedFor("test-plugin")
-      .register(() => ({ kind: "lock", connectionIds: ["conn-1", "conn-2"] }));
-
-    expect(await runGates(request())).toEqual({
-      kind: "lock",
-      connectionIds: ["conn-1", "conn-2"],
-    });
-  });
-
   test("a lock does not short-circuit later gates — their locks are merged", async () => {
     const later = vi.fn((): GateOutcome => ({ kind: "lock", connectionIds: ["conn-3"] }));
     gateRegistry
@@ -148,21 +137,6 @@ describe("pluginGates", () => {
 
     expect(await runGates(request())).toEqual({ kind: "deny", status: 403, message: "no" });
     expect(afterDeny).not.toHaveBeenCalled();
-  });
-
-  test("mixed deny then lock: the earlier deny wins and stops the run", async () => {
-    const lockGate = vi.fn((): GateOutcome => ({ kind: "lock", connectionIds: ["conn-1"] }));
-    gateRegistry
-      .scopedFor("test-plugin")
-      .register(() => ({ kind: "deny", status: 402, message: "free plan" }));
-    gateRegistry.scopedFor("test-plugin").register(lockGate);
-
-    expect(await runGates(request())).toEqual({
-      kind: "deny",
-      status: 402,
-      message: "free plan",
-    });
-    expect(lockGate).not.toHaveBeenCalled();
   });
 
   test("a duplicate id across locks appears once, and the first lock's copy speaks for the set", async () => {

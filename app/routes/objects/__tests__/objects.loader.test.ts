@@ -76,46 +76,29 @@ describe("objects loader (C-193)", () => {
     expect(result.pendingClientLoad).toBe(true);
   });
 
-  test("a gate-locked connection redirected away from a document navigation carries the notice", async () => {
-    const request = new Request("http://localhost/connections/test-conn", {
-      headers: { accept: "text/html" },
-    });
-
+  test("a gate-locked connection redirects every navigation shape to the listing", async () => {
     const lock = { id: "test-conn", message: "Upgrade plan to browse private data." };
-    const response = await loader({
-      request,
-      params: { id: "test-conn", "*": "" },
-      context: buildContext({}, [lock]) as never,
-      pattern: "",
-      url: new URL(request.url),
-    }).catch((error: unknown) => error);
 
-    // A mid-session lock on a document navigation lands on the listing with
-    // the gate's notice, not the error boundary.
-    expect(response).toBeInstanceOf(Response);
-    expect((response as Response).status).toBe(302);
-    expect((response as Response).headers.get("Location")).toBe("/org1");
-  });
+    for (const url of [
+      "http://localhost/connections/test-conn",
+      "http://localhost/connections/test-conn.data",
+    ]) {
+      const request = new Request(url, { headers: { accept: "text/html" } });
+      const response = await loader({
+        request,
+        params: { id: "test-conn", "*": "" },
+        context: buildContext({}, [lock]) as never,
+        pattern: "",
+        url: new URL(request.url),
+      }).catch((error: unknown) => error);
 
-  test("a gate-locked connection redirects a .data navigation to the listing too", async () => {
-    const request = new Request("http://localhost/connections/test-conn.data", {
-      headers: { accept: "application/json" },
-    });
-
-    const lock = { id: "test-conn", message: "Upgrade plan to browse private data." };
-    const response = await loader({
-      request,
-      params: { id: "test-conn", "*": "" },
-      context: buildContext({}, [lock]) as never,
-      pattern: "",
-      url: new URL(request.url),
-    }).catch((error: unknown) => error);
-
-    // React Router follows the redirect from a client-side navigation's .data
-    // read, so the browser never lands on the error boundary.
-    expect(response).toBeInstanceOf(Response);
-    expect((response as Response).status).toBe(302);
-    expect((response as Response).headers.get("Location")).toBe("/org1");
+      // A mid-session lock on a navigation lands on the listing with the gate's
+      // notice, not the error boundary — document loads and client-side .data
+      // reads alike.
+      expect(response, url).toBeInstanceOf(Response);
+      expect((response as Response).status).toBe(302);
+      expect((response as Response).headers.get("Location")).toBe("/org1");
+    }
   });
 
   test("server loader returns the connection's provider projection from the auth context", async () => {

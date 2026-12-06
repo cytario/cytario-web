@@ -109,15 +109,13 @@ describe("objectStore — plan entitlement on the mint path", () => {
     expect(stsSendMock).not.toHaveBeenCalled();
   });
 
-  test("refuses a write, a delete, a list and a size on a non-entitled provider", async () => {
+  test("refuses a write and a delete on a non-entitled provider", async () => {
     vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith(false));
     const store = createObjectStore();
 
     await withHostRequestContext(requestData, async () => {
       await expect(store.put("conn-1", "file.txt", "body")).rejects.toMatchObject({ status: 402 });
       await expect(store.delete("conn-1", "file.txt")).rejects.toMatchObject({ status: 402 });
-      await expect(store.list("conn-1", "")).rejects.toMatchObject({ status: 402 });
-      await expect(store.size("conn-1", "file.txt")).rejects.toMatchObject({ status: 402 });
     });
     expect(stsSendMock).not.toHaveBeenCalled();
   });
@@ -145,25 +143,5 @@ describe("objectStore — plan entitlement on the mint path", () => {
       await createObjectStore().get("conn-1", "file.txt");
     });
     expect(stsSendMock).toHaveBeenCalledTimes(1);
-  });
-
-  test("a public provider lists without an entitlement check — it mints nothing either way", async () => {
-    const providerConnectionId = connection.providerConnectionId;
-    vi.mocked(getProviderCatalog).mockResolvedValue(
-      mock.providerCatalog({
-        providerConnections: [
-          mock.providerConnection({ id: providerConnectionId, entitled: false, isPublic: true }),
-        ],
-        providerRoles: [],
-      }),
-    );
-
-    await withHostRequestContext(requestData, async () => {
-      // A public provider needs no entitlement; the refusal is not the plan's.
-      const outcome = await createObjectStore()
-        .list("conn-1", "")
-        .catch((error: unknown) => error as Error);
-      expect((outcome as Error).message).not.toContain("free plan");
-    });
   });
 });

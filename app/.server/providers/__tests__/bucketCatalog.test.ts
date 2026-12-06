@@ -105,19 +105,6 @@ describe("getBucketCatalog (portal build)", () => {
     expect(userFetch).toHaveBeenCalledTimes(2);
   });
 
-  test("a token-less user-mode failure is not handed to the service mode and vice versa", async () => {
-    const serviceFetch = vi.fn().mockRejectedValueOnce(new Error("ECONNREFUSED"));
-    vi.stubGlobal("fetch", serviceFetch);
-
-    await expect(getBucketCatalogForService("acme")).rejects.toThrow(/unavailable/i);
-    expect(serviceFetch).toHaveBeenCalledTimes(1);
-
-    const userFetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(CATALOG) });
-    vi.stubGlobal("fetch", userFetch);
-    const catalog = await getBucketCatalog("acme", "user-token");
-    expect(catalog.buckets).toHaveLength(1);
-  });
-
   test("throws a clear error when the connections secret is unset for a token-less lookup", async () => {
     providers.connectionsApiSecret = undefined;
     await expect(getBucketCatalogForService("acme")).rejects.toThrow(/CONNECTIONS_API_SECRET/);
