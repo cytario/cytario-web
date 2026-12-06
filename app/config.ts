@@ -76,6 +76,12 @@ interface CytarioConfig {
      */
     lookupSecret?: string;
     /**
+     * Shared secret sent to the portal lookup as the `X-Connections-API-Secret`
+     * header for service-authenticated lookups (no user bearer). Present only
+     * when the connections API channel is configured.
+     */
+    connectionsApiSecret?: string;
+    /**
      * Path to the deploy-time YAML provider catalog. Present only in `oss` builds.
      * Mirrors the lookup JSON shape.
      */
@@ -134,6 +140,7 @@ const {
   PORTAL_INTERNAL_URL,
   BROKER_PUBLIC_URL,
   PROVIDERS_LOOKUP_SECRET,
+  CONNECTIONS_API_SECRET,
   PROVIDERS_OSS_CONFIG_PATH,
   CATALOG_FAILURE_BACKOFF_MS,
   CYTARIO_PUBLIC_PROVIDER_ENDPOINT,
@@ -227,6 +234,7 @@ export const cytarioConfig: Readonly<CytarioConfig> = {
     source: providersSource,
     portalInternalUrl: PORTAL_INTERNAL_URL,
     lookupSecret: PROVIDERS_LOOKUP_SECRET,
+    connectionsApiSecret: CONNECTIONS_API_SECRET,
     ossConfigPath: PROVIDERS_OSS_CONFIG_PATH,
     catalogFailureBackoffMs:
       CATALOG_FAILURE_BACKOFF_MS !== undefined && CATALOG_FAILURE_BACKOFF_MS !== ""

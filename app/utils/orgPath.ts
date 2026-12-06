@@ -1,17 +1,6 @@
-/**
- * Every organization-scoped route lives directly under the organization alias:
- * `/{org}/recent`, `/{org}/{connectionId}/…`. The alias is the first path
- * segment — an org named like a fixed top-level route (login, api, …) is
- * refused at alias creation, never here; the layout therefore treats any
- * first segment that is not a reserved route as an organization.
- */
+// Every org-scoped route lives directly under the alias; a first segment that is not a reserved route is therefore an organization.
 
-/**
- * Top-level paths that can never be an organization alias — they are the
- * platform's own routes. Keycloak-side alias creation (the admin portal's
- * onboarding and the e2e fixtures) refuses these names; listing them here
- * keeps the org layout's catch-all from capturing them.
- */
+/** Top-level paths that can never be an organization alias — they are the platform's own routes. */
 export const RESERVED_PATH_ROOTS = [
   "/.well-known",
   "/login",
@@ -38,12 +27,7 @@ const isReservedRoot = (pathname: string): boolean => {
   return RESERVED_ROOT_SET.has(firstSegment);
 };
 
-/**
- * Prefixes `path` with the organization's route root. Without an organization
- * the path is returned untouched — callers outside an organization context
- * (tests, unauthenticated chrome) must not emit a half-built `/undefined/…`.
- * An absolute URL is also left alone: it already names its destination.
- */
+/** Prefix `path` with the org's route root; without an org the path is returned untouched (never a half-built `/undefined/…`), and an absolute URL is left alone. */
 export function orgPath(organization: string | undefined, path: string): string {
   if (!organization) return path;
   if (/^[a-z][a-z\d+.-]*:/i.test(path) || path.startsWith("//")) return path;
@@ -52,10 +36,7 @@ export function orgPath(organization: string | undefined, path: string): string 
   return tail ? `${base}/${tail}` : base;
 }
 
-/**
- * The organization alias carried by `pathname`, `undefined` outside an
- * organization context. Reserved top-level routes are never organizations.
- */
+/** The organization alias carried by `pathname`; reserved top-level routes are never organizations. */
 export function organizationFromPath(pathname: string): string | undefined {
   // Strip the single-fetch suffix first so the reserved-root check and the
   // alias read see the same pathname: `/recent.data` must resolve to the
@@ -78,6 +59,42 @@ export function stripOrgPath(pathname: string): string {
   return match?.[2] ?? "/";
 }
 
+/** Org-scoped sub-paths that are routes of their own — their second segment is never a connection id. */
+const STATIC_ORG_SUBPATH_ROOTS = new Set([
+  "/recent",
+  "/favorites",
+  "/config",
+  "/plugin",
+  "/local",
+  "/agent",
+  "/admin",
+]);
+
+/** The connection id an `/:org/:id/*` pathname names; undefined for the org root and org-scoped routes that are not connections. */
+export function connectionIdFromOrgPath(pathname: string): string | undefined {
+  // A reserved root (or an org-less API path) names no organization.
+  if (organizationFromPath(pathname) === undefined) return undefined;
+  const firstSegment = stripOrgPath(pathname).split("/").filter(Boolean)[0];
+  if (!firstSegment || STATIC_ORG_SUBPATH_ROOTS.has(`/${firstSegment}`)) return undefined;
+  try {
+    return decodeURIComponent(firstSegment);
+  } catch {
+    return firstSegment;
+  }
+}
+
+/** The connection id an `/api/v1/{org}/cyberduck-profile/{id}` pathname names; undefined for any other API path. */
+export function connectionIdFromCyberduckProfilePath(pathname: string): string | undefined {
+  const match = /^\/api\/v1\/[^/]+\/cyberduck-profile\/([^/]+)\/?$/.exec(pathname);
+  const segment = match?.[1];
+  if (!segment) return undefined;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 const ORG_AGNOSTIC_ROOT_SET = new Set<string>([
   "/recent",
   "/favorites",
@@ -87,48 +104,22 @@ const ORG_AGNOSTIC_ROOT_SET = new Set<string>([
   "/admin",
 ]);
 
-/**
- * Whether `subPath` (already org-stripped) names a view that exists in every
- * organization — the org-agnostic views that render under /:org (recent,
- * favorites, config, plugin pages, admin). A reserved name that is NOT an
- * org-agnostic view (`/connections` — the legacy name for the org root; no
- * /:org/connections route exists — or a platform route like /login) must NOT
- * be carried into another org's URL: the tail would land on the
- * object-browser catch-all and 404/500. A connection id or object path is
- * tenant-scoped the same way — it belongs to the tenant it lives in.
- */
+/** Whether `subPath` names a view that exists under every /:org; a connection id, object path, or non-agnostic reserved name must not be carried into another org's URL (it would 404/500 on the catch-all). */
 export function isOrgAgnosticPath(subPath: string): boolean {
   return ORG_AGNOSTIC_ROOT_SET.has(`/${subPath.split("/").filter(Boolean)[0] ?? ""}`);
 }
 
-/**
- * The org-switch target: the chosen organization's root (its connection
- * list). The current sub-path is deliberately not kept — a connection id or
- * object path belongs to the tenant it lives in, and the same path in another
- * organization is always a 404.
- */
+/** The org-switch target: the chosen organization's root — the current sub-path is kept never, it belongs to its own tenant. */
 export function switchOrgPath(organization: string): string {
   return orgPath(organization, "/");
 }
 
-/**
- * React Router's single-fetch revalidation suffixes the pathname: a client
- * navigation to `/second` revalidates against `/second.data`, one to
- * `/second/` against `/second/_.data`. The org segment is the DOCUMENT url's
- * first segment, so strip the suffix before any org extraction — otherwise
- * the alias reads as `second.data` and the org projection falls through to
- * the org-neutral profile (empty groups/scopes for the client chrome).
- */
+/** Strip RR's single-fetch `.data` suffix before any org extraction — the alias would otherwise read as e.g. `second.data`. */
 export function stripSingleFetchSuffix(pathname: string): string {
   return pathname.replace(/(\/?)_?\.data$/, "");
 }
 
-/**
- * The org carried by an org-scoped API path (`/api/v1/{org}/...`), undefined
- * for any other shape. `api` and `v1` are structural segments here, never
- * organizations — an org named `v1` is impossible (the reserved-name
- * contract covers it) and the read only ever looks at this position.
- */
+/** The org carried by an org-scoped API path (`/api/v1/{org}/...`); `api`/`v1` are structural, never organizations. */
 export function organizationFromApiPath(pathname: string): string | undefined {
   const match = /^\/api\/v1\/([^/]+)(?:\/|$)/.exec(pathname);
   if (!match) return undefined;
