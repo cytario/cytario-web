@@ -287,7 +287,7 @@ describe("DataGrid SQL query mode", () => {
     await user.click(screen.getByRole("button", { name: /Query this dataset \(SQL\)/ }));
   };
 
-  test("a scalar result renders as a summary line", async () => {
+  test("a scalar result renders as a summary line, not a table row", async () => {
     const user = userEvent.setup();
     vi.mocked(runGridQuery).mockResolvedValue({
       columns: [{ name: "count_star()", type: "BIGINT" }],
@@ -304,7 +304,83 @@ describe("DataGrid SQL query mode", () => {
     );
     await user.click(screen.getByRole("button", { name: "Run Query" }));
 
-    expect(await screen.findByText("Result: 32,804")).toBeInTheDocument();
+    // The raw value, ungrouped, and no table at all.
+    expect(await screen.findByText("Result: 32804")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Query result" })).toBeNull();
+  });
+
+  test("a tabular query result renders in the grid without the __rn ordinal", async () => {
+    const user = userEvent.setup();
+    vi.mocked(runGridQuery).mockResolvedValue({
+      columns: [
+        { name: "object", type: "BIGINT" },
+        { name: "x", type: "DOUBLE" },
+      ],
+      rows: [{ object: 5n, x: 4099 }],
+      totalRows: 1,
+    });
+
+    renderGrid();
+    await openSqlToolbar(user);
+
+    await user.type(
+      screen.getByRole("textbox", { name: "SQL query" }),
+      "SELECT object, x FROM data",
+    );
+    await user.click(screen.getByRole("button", { name: "Run Query" }));
+
+    await screen.findByRole("table", { name: "Query result" });
+    const headers = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+    expect(headers).toEqual(["#", "object", "x"]);
+
+    // The rank column numbers the row; it never shows a null ordinal.
+    const firstDataRow = screen.getAllByRole("row")[1];
+    expect(within(firstDataRow).getByText("1")).toBeInTheDocument();
+    expect(within(firstDataRow).queryByText("null")).toBeNull();
+    // A DOUBLE cell stays visibly a double.
+    expect(within(firstDataRow).getByText("4099.0")).toBeInTheDocument();
+  });
+
+  test("a leaked internal ordinal column is never shown to the user", async () => {
+    const user = userEvent.setup();
+    vi.mocked(runGridQuery).mockResolvedValue({
+      columns: [
+        { name: "__rn", type: "BIGINT" },
+        { name: "object", type: "BIGINT" },
+      ],
+      rows: [{ object: 5n }],
+      totalRows: 1,
+    });
+
+    renderGrid();
+    await openSqlToolbar(user);
+
+    await user.type(screen.getByRole("textbox", { name: "SQL query" }), "SELECT object FROM data");
+    await user.click(screen.getByRole("button", { name: "Run Query" }));
+
+    await screen.findByRole("table", { name: "Query result" });
+    const headers = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+    expect(headers).toEqual(["#", "object"]);
+    expect(headers).not.toContain("__rn");
+  });
+
+  test("the metadata lines describe the query result, with correct pluralisation", async () => {
+    const user = userEvent.setup();
+    vi.mocked(runGridQuery).mockResolvedValue({
+      columns: [{ name: "object", type: "BIGINT" }],
+      rows: [{ object: 5n }],
+      totalRows: 1,
+    });
+
+    renderGrid();
+    await openSqlToolbar(user);
+
+    await user.type(screen.getByRole("textbox", { name: "SQL query" }), "SELECT object FROM data");
+    await user.click(screen.getByRole("button", { name: "Run Query" }));
+
+    expect(await screen.findByText("1 row · 1 column in the query result")).toBeInTheDocument();
+    expect(screen.getByText("1 row")).toBeInTheDocument();
+    expect(screen.queryByText(/41.81 MB|41,800,000/)).toBeNull();
   });
 
   test("a query error keeps the entered text and offers Retry", async () => {

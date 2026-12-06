@@ -54,7 +54,7 @@ const filterKindFor = (column: ParquetColumn): GridFilter["kind"] | null => {
   return "text";
 };
 
-const renderValue = (value: unknown) => {
+const renderValue = (value: unknown, columnType: string) => {
   if (value === null || value === undefined) {
     return <span className="text-muted-foreground italic">null</span>;
   }
@@ -64,7 +64,7 @@ const renderValue = (value: unknown) => {
   if (isWktPolygon(value)) {
     return <GeometrySvg geometry={wktToGeometry(value)} />;
   }
-  return <TruncatedText>{formatCellValue(value)}</TruncatedText>;
+  return <TruncatedText>{formatCellValue(value, columnType)}</TruncatedText>;
 };
 
 export function DataGridTable({
@@ -94,7 +94,7 @@ export function DataGridTable({
         columnHelper.accessor((row) => row[column.name], {
           id: column.name,
           header: columnLabel(column.name),
-          cell: (info) => renderValue(info.getValue()),
+          cell: (info) => renderValue(info.getValue(), column.type),
         }),
       ),
     ],

@@ -35,6 +35,26 @@ describe("formatCellValue", () => {
     expect(formatCellValue(new DecimalLike("2527.5214767456055"))).toBe("2527.5214767456055");
   });
 
+  test("a DOUBLE column always shows a decimal representation", () => {
+    // `String(4099.0)` is "4099", which reads as an integer and hides that the
+    // column carries fractions.
+    expect(formatCellValue(4099.0, "DOUBLE")).toBe("4099.0");
+    expect(formatCellValue(0, "DOUBLE")).toBe("0.0");
+    expect(formatCellValue(-3, "FLOAT")).toBe("-3.0");
+  });
+
+  test("a DOUBLE column keeps full fractional precision", () => {
+    expect(formatCellValue(2527.5214767456055, "DOUBLE")).toBe("2527.5214767456055");
+    expect(formatCellValue(0.5, "DOUBLE")).toBe("0.5");
+    expect(formatCellValue(-0.1, "REAL")).toBe("-0.1");
+  });
+
+  test("an integer-family column is not given a decimal suffix", () => {
+    expect(formatCellValue(4099, "BIGINT")).toBe("4099");
+    expect(formatCellValue(4099, "INTEGER")).toBe("4099");
+    expect(formatCellValue(4099)).toBe("4099");
+  });
+
   test("renders a byte array as hex", () => {
     expect(formatCellValue(new Uint8Array([1, 15, 255]))).toBe("0x010fff");
     expect(formatCellValue(new Uint8Array([]))).toBe("0x");

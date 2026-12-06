@@ -11,6 +11,7 @@ import {
   buildCountSql,
   buildDatasetMaterializationSql,
   buildDescribeSourceSql,
+  buildDescribePageSql,
   buildPageSql,
   buildQueryMaterializationSql,
   buildSourceSql,
@@ -321,6 +322,54 @@ describe("real DuckDB: user SQL", () => {
     ]) {
       expect(classifyStatement(sql).ok).toBe(false);
     }
+  });
+
+  test("the query result's column list excludes the internal ordinal", async () => {
+    await connection.run(`CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ${sourceSql}`);
+    await connection.run(buildQueryMaterializationSql("SELECT object, x FROM data"));
+
+    // The grid describes the page projection, so `__rn` must not surface as a
+    // column — it is only an ordering device.
+    const describe = await connection.runAndReadAll(buildDescribePageSql("grid_query_rows"));
+    expect(describe.getRowObjects().map((row) => String(row.column_name))).toEqual(["object", "x"]);
+
+    // …and the page rows carry no `__rn` key either.
+    const statement = await connection.prepare(buildPageSql("grid_query_rows"));
+    statement.bindInteger(1, 5);
+    statement.bindInteger(2, 0);
+    const reader = await statement.runAndReadAll();
+    statement.destroySync();
+    expect(Object.keys(reader.getRowObjectsJson()[0])).toEqual(["object", "x"]);
+  });
+
+  test("a scalar query result is a single column and a single row", async () => {
+    await connection.run(`CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ${sourceSql}`);
+    await connection.run(
+      buildQueryMaterializationSql("SELECT COUNT(*) FILTER (WHERE marker_positive_cd3) FROM data"),
+    );
+
+    const describe = await connection.runAndReadAll(buildDescribePageSql("grid_query_rows"));
+    const columns = describe.getRowObjects().map((row) => ({
+      name: String(row.column_name),
+      type: String(row.column_type),
+    }));
+    const resultRows = await rows("SELECT * EXCLUDE (__rn) FROM grid_query_rows");
+
+    // What the grid's scalar detector keys on: one column, one row.
+    expect(columns).toHaveLength(1);
+    expect(columns[0].type).toBe("BIGINT");
+    expect(resultRows).toHaveLength(1);
+    expect(Number(resultRows[0][columns[0].name])).toBe(150);
+  });
+
+  test("a DOUBLE column round-trips its fraction through the page read", async () => {
+    await connection.run(
+      buildQueryMaterializationSql(`SELECT 4099.0::DOUBLE AS a, 2527.5214767456055::DOUBLE AS b`),
+    );
+    const resultRows = await rows("SELECT * EXCLUDE (__rn) FROM grid_query_rows");
+
+    expect(resultRows[0].a).toBe(4099);
+    expect(resultRows[0].b).toBe(2527.5214767456055);
   });
 
   test("an empty query result still has columns from DESCRIBE", async () => {

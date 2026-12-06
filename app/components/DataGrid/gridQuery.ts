@@ -183,18 +183,25 @@ export function buildQueryMaterializationSql(sql: string): string {
   return `CREATE OR REPLACE TEMP TABLE ${QUERY_TABLE} AS SELECT row_number() OVER () AS __rn, * FROM (${sql}) AS __query`;
 }
 
-/** One page in display order. `$1` = limit, `$2` = offset. */
+/** One page in display order, without the internal `__rn` ordinal.
+ *  `$1` = limit, `$2` = offset. */
 export function buildPageSql(table: string): string {
-  return `SELECT * EXCLUDE (__rn) FROM ${escapeSqlIdentifier(table)} ORDER BY __rn LIMIT $1 OFFSET $2`;
+  return `${buildPageProjectionSql(table)} ORDER BY __rn LIMIT $1 OFFSET $2`;
+}
+
+/** The page's row projection — also what `DESCRIBE` must see, so the hidden
+ *  ordinal never reaches the column list. */
+export function buildPageProjectionSql(table: string): string {
+  return `SELECT * EXCLUDE (__rn) FROM ${escapeSqlIdentifier(table)}`;
+}
+
+/** `DESCRIBE` of the page projection: columns exactly as the grid shows them. */
+export function buildDescribePageSql(table: string): string {
+  return `DESCRIBE ${buildPageProjectionSql(table)}`;
 }
 
 export function buildCountSql(table: string): string {
   return `SELECT count(*) AS total FROM ${escapeSqlIdentifier(table)}`;
-}
-
-/** `DESCRIBE` of a temp table/view by name — here the name is an identifier. */
-export function buildDescribeSql(table: string): string {
-  return `DESCRIBE SELECT * FROM ${escapeSqlIdentifier(table)}`;
 }
 
 /**

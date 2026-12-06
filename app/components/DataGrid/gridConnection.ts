@@ -2,8 +2,8 @@ import type { ParquetColumn } from "./getParquetSchema";
 import {
   buildCountSql,
   buildDatasetMaterializationSql,
+  buildDescribePageSql,
   buildDescribeSourceSql,
-  buildDescribeSql,
   buildPageSql,
   buildQueryMaterializationSql,
   buildSourceSql,
@@ -225,7 +225,7 @@ export async function runGridQuery(
 
     await connection.query(buildQueryMaterializationSql(sql));
 
-    const describe = await connection.query(buildDescribeSql(QUERY_TABLE));
+    const describe = await connection.query(buildDescribePageSql(QUERY_TABLE));
     const columns = readRows(describe as never).map((row) => ({
       name: String(row.column_name),
       type: String(row.column_type),

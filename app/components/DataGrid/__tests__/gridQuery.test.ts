@@ -5,7 +5,7 @@ import {
   buildCountSql,
   buildDatasetMaterializationSql,
   buildDescribeSourceSql,
-  buildDescribeSql,
+  buildDescribePageSql,
   buildFilterPredicate,
   buildOrderByClause,
   buildPageSql,
@@ -25,6 +25,7 @@ import {
   isStructColumnType,
   isTextColumnType,
   nextSort,
+  QUERY_TABLE,
   splitSingleStatement,
 } from "../gridQuery";
 
@@ -208,10 +209,11 @@ describe("materialization, paging and count SQL", () => {
     expect(sql).not.toContain("CREATE OR REPLACE TEMP VIEW");
   });
 
-  test("paging binds limit and offset as parameters", () => {
+  test("paging excludes the ordinal but still orders by it, with bound params", () => {
     expect(buildPageSql("grid_rows")).toBe(
       `SELECT * EXCLUDE (__rn) FROM "grid_rows" ORDER BY __rn LIMIT $1 OFFSET $2`,
     );
+    expect(buildPageSql(QUERY_TABLE)).not.toContain("SELECT *,");
   });
 
   test("count and liveness SQL", () => {
@@ -230,8 +232,10 @@ describe("materialization, paging and count SQL", () => {
     expect(sql).toContain("read_parquet('s3://bucket/oracle%file.parquet')");
   });
 
-  test("the two DESCRIBE builders differ only in identifier quoting", () => {
-    expect(buildDescribeSql("grid_rows")).toBe(`DESCRIBE SELECT * FROM "grid_rows"`);
+  test("DESCRIBE of a grid table describes the page projection, not `__rn`", () => {
+    expect(buildDescribePageSql(QUERY_TABLE)).toBe(
+      `DESCRIBE SELECT * EXCLUDE (__rn) FROM "${QUERY_TABLE}"`,
+    );
     expect(buildDescribeSourceSql("grid_rows")).toBe("DESCRIBE SELECT * FROM grid_rows");
   });
 

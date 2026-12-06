@@ -181,20 +181,23 @@ function gridReducer(state: GridState, action: GridAction): GridState {
 const isComplexType = (type: string) =>
   /^(STRUCT|LIST|MAP|UNION)/i.test(type.trim()) || type.trim().endsWith("[]");
 
-/** A single scalar value renders as a summary line, not a one-cell table. */
+/**
+ * A single value renders as a summary line instead of a one-cell table. The
+ * value is deliberately ungrouped (`Result: 32804`, not `32,804`): it is the
+ * raw result a reader copies or compares, not a row counter.
+ */
 function scalarResult(columns: ParquetColumn[], rows: Record<string, unknown>[]) {
   if (columns.length !== 1 || rows.length !== 1) return null;
   const [column] = columns;
   if (isComplexType(column.type)) return null;
   const value = rows[0][column.name];
   if (value === null || value === undefined) return "(no value)";
-  // Aggregates are usually counts, which read better grouped.
-  if (typeof value === "bigint") return value.toLocaleString("en-US");
-  if (typeof value === "number" && Number.isInteger(value)) return value.toLocaleString("en-US");
-  return formatCellValue(value);
+  return formatCellValue(value, column.type);
 }
 
 const formatCount = (value: number) => value.toLocaleString("en-US");
+
+const pluralRows = (value: number) => `${formatCount(value)} ${value === 1 ? "row" : "rows"}`;
 
 function rangeLabel(filteredRows: number, loadedRows: number, totalRows: number) {
   if (filteredRows === 0) return `No matching rows (of ${formatCount(totalRows)})`;
@@ -412,10 +415,17 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
   const { fileName } = parseResourceId(resourceId);
   const query = state.query;
   const isQueryMode = query !== null;
-  const visibleColumns = query ? query.columns : state.dataset.columns;
+  // `__rn` is the materialization's ordering ordinal, never a column the user
+  // asked for: an Arrow result holding a field of that name (CSV, user SQL)
+  // must not surface it.
+  const withoutOrdinal = (columns: ParquetColumn[]) =>
+    columns.filter((column) => column.name !== "__rn");
+  const visibleColumns = withoutOrdinal(query ? query.columns : state.dataset.columns);
   const visibleRows = query ? query.rows : state.dataset.rows;
   const visibleTotal = query ? query.totalRows : state.dataset.filteredRows;
   const isEmptyResult = visibleRows.length === 0 && !isPending;
+  // A single value is a summary, not a one-cell table with a rank column.
+  const isScalarResult = query !== null && query.scalarResult !== null;
 
   return (
     <div className="flex h-full flex-col">
@@ -434,14 +444,19 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
         <div className="flex flex-col">
           <h2 className="text-sm font-semibold">{fileName}</h2>
           <p className="text-xs text-muted-foreground">
-            {formatCount(state.dataset.totalRows)} rows · {visibleColumns.length} columns
-            {state.dataset.fileSizeBytes ? ` · ${filesize(state.dataset.fileSizeBytes)}` : ""}
+            {isQueryMode
+              ? `${pluralRows(query.totalRows)} · ${visibleColumns.length} ${
+                  visibleColumns.length === 1 ? "column" : "columns"
+                } in the query result`
+              : `${pluralRows(state.dataset.totalRows)} · ${visibleColumns.length} columns${
+                  state.dataset.fileSizeBytes ? ` · ${filesize(state.dataset.fileSizeBytes)}` : ""
+                }`}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <p className="text-xs text-muted-foreground">
             {isQueryMode
-              ? `${formatCount(visibleTotal)} rows in the query result`
+              ? pluralRows(visibleTotal)
               : rangeLabel(
                   state.dataset.filteredRows,
                   state.dataset.rows.length,
@@ -489,9 +504,7 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
       {query && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted px-4 py-2">
           <p className="text-sm">
-            {query.scalarResult !== null
-              ? `Result: ${query.scalarResult}`
-              : `Query result: ${formatCount(query.totalRows)} rows`}
+            {query.scalarResult === null && `Query result: ${pluralRows(query.totalRows)}`}
           </p>
           <Button
             variant="secondary"
@@ -530,7 +543,9 @@ export const DataGrid = ({ resourceId }: { resourceId: string }) => {
       )}
 
       <div className="min-h-0 flex-1">
-        {isEmptyResult ? (
+        {isScalarResult ? (
+          <p className="p-4 text-2xl font-semibold tabular-nums">Result: {query.scalarResult}</p>
+        ) : isEmptyResult ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-muted-foreground">
             <Icon icon="SearchX" size="lg" />
             <p className="font-medium">
