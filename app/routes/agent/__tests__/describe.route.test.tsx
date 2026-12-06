@@ -64,6 +64,7 @@ const seedConnection = () => {
           allowsSharing: false,
           isPublic: false,
           accessLevel: "annotate",
+          browserUploadSupported: false,
         },
         status: "connected",
       },

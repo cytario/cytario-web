@@ -26,6 +26,8 @@ import { AppHeader } from "./components/AppHeader";
 import { ClientOnly } from "./components/ClientOnly";
 import { Container, Section } from "./components/Container";
 import { TourProvider } from "./components/Tour/TourProvider";
+import { UploadPanel } from "./components/Upload/UploadPanel";
+import { UploadToastsBridge } from "./components/Upload/UploadToastsBridge";
 import { cytarioConfig } from "./config";
 import { type SerializedFavorite } from "./routes/favorites/favorites.loader";
 import { FavoritesProvider } from "./routes/favorites/useFavorite";
@@ -269,6 +271,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </RouterProvider>
           <SessionNotification notification={data?.notification} />
           <ClientOnly>
+            <UploadPanel />
+            <UploadToastsBridge />
             <MemoryWatchdog />
           </ClientOnly>
         </ToastProvider>

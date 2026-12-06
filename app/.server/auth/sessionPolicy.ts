@@ -102,6 +102,11 @@ function getDeleteSidecarStatement(bucketArn: string, prefix: string) {
  * `PutObject` scoped to a prefix via the Resource ARN —
  * `bucket/<prefix>/*`, or the whole bucket when no prefix is set.
  *
+ * Also carries the multipart control-plane actions (AbortMultipartUpload,
+ * ListMultipartUploadParts) on the same prefix-scoped ARN — the browser-direct
+ * upload flow needs them alongside PutObject; `s3:CompleteMultipartUpload` is
+ * an API operation, not an IAM action key, and must never be listed.
+ *
  * Included only when the caller's grant `accessLevel` is `"read-write"` or
  * `"admin"` — defense-in-depth so a `"read-only"` or `"annotate"` user's STS
  * session itself denies writes to the connection data plane, not just the UI.
@@ -112,7 +117,7 @@ function getPutObjectStatement(bucketArn: string, prefix: string) {
   return {
     Sid: "PutObjectScopedToPrefix",
     Effect: "Allow",
-    Action: "s3:PutObject",
+    Action: ["s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
     Resource: objectArn(bucketArn, prefix),
   };
 }
@@ -165,7 +170,7 @@ export const buildSessionPolicy = ({
   const statements: Array<{
     Sid: string;
     Effect: string;
-    Action: string;
+    Action: string | string[];
     Resource: string | string[];
     Condition?: Record<string, Record<string, string | string[]>>;
   }> = [

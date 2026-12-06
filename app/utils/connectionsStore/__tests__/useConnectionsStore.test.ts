@@ -25,6 +25,7 @@ describe("useConnectionsStore", () => {
       allowsSharing?: boolean;
       accessLevel?: "read-only" | "annotate" | "read-write" | "admin";
       isPublic?: boolean;
+      browserUploadSupported?: boolean;
     },
   ) => {
     useConnectionsStore.getState().setConnections(
@@ -37,6 +38,7 @@ describe("useConnectionsStore", () => {
               allowsSharing: false,
               accessLevel: "read-only",
               isPublic: false,
+              browserUploadSupported: false,
               ...provider,
             },
           }
@@ -107,6 +109,7 @@ describe("useConnectionsStore", () => {
             allowsSharing: false,
             accessLevel: "read-only",
             isPublic: true,
+            browserUploadSupported: false,
           },
         },
       );

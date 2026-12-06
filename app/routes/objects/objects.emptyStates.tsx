@@ -51,11 +51,20 @@ export const EmptyStateUnsupportedFile = () => (
   />
 );
 
-export const EmptyStateNoObjects = () => (
+export interface EmptyStateNoObjectsProps {
+  children?: React.ReactNode;
+}
+
+export const EmptyStateNoObjects = ({ children }: EmptyStateNoObjectsProps) => (
   <EmptyState
     title="No objects found in this bucket."
     description="Try uploading some files or check your permissions."
     icon="Ban"
-    action={<ButtonGoBack />}
+    action={
+      <>
+        {children}
+        <ButtonGoBack />
+      </>
+    }
   />
 );

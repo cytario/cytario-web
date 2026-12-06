@@ -22,6 +22,7 @@ const seedConnection = (connectionId: string, isPublic: boolean) => {
           allowsSharing: false,
           accessLevel: "read-only",
           isPublic,
+          browserUploadSupported: false,
         },
         status: "connected",
       },

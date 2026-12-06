@@ -3,7 +3,7 @@ import { buildSessionPolicy, InlinePolicySizeError, POLICY_SIZE_CEILING } from "
 interface PolicyStatement {
   Sid: string;
   Effect: "Allow" | "Deny";
-  Action: string;
+  Action: string | string[];
   Resource: string | string[];
   Condition?: {
     StringLike?: {
@@ -21,7 +21,7 @@ interface ParsedPolicy {
 const parse = (json: string): ParsedPolicy => JSON.parse(json) as ParsedPolicy;
 
 const findStatement = (policy: ParsedPolicy, action: string): PolicyStatement => {
-  const stmt = policy.Statement.find((s) => s.Action === action);
+  const stmt = policy.Statement.find((s) => [s.Action].flat().includes(action));
   if (!stmt) throw new Error(`No statement with Action=${action}`);
   return stmt;
 };
@@ -31,6 +31,9 @@ const findBySid = (policy: ParsedPolicy, sid: string): PolicyStatement => {
   if (!stmt) throw new Error(`No statement with Sid=${sid}`);
   return stmt;
 };
+
+const rawActionListContains = (policy: ParsedPolicy, action: string): boolean =>
+  policy.Statement.some((s) => [s.Action].flat().includes(action));
 
 const REGION = "us-east-1";
 const args = (overrides: Partial<Parameters<typeof buildSessionPolicy>[0]> = {}) => ({
@@ -240,6 +243,29 @@ describe("buildSessionPolicy", () => {
     const put = findBySid(policy, "PutObjectScopedToPrefix");
     expect(put.Effect).toBe("Allow");
     expect(put.Resource).toBe("arn:aws:s3:::my-bucket/foo/*");
+  });
+
+  test("PutObjectScopedToPrefix carries the multipart control-plane actions on the same ARN", () => {
+    for (const accessLevel of ["read-write", "admin"] as const) {
+      const policy = parse(buildSessionPolicy(args({ prefix: "foo", accessLevel })));
+
+      const scoped = findBySid(policy, "PutObjectScopedToPrefix");
+      expect([scoped.Action].flat()).toEqual([
+        "s3:PutObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts",
+      ]);
+      expect(scoped.Resource).toBe("arn:aws:s3:::my-bucket/foo/*");
+      expect(rawActionListContains(policy, "s3:CompleteMultipartUpload")).toBe(false);
+    }
+  });
+
+  test("annotate and read-only carry no multipart control-plane action", () => {
+    for (const accessLevel of ["read-only", "annotate"] as const) {
+      const policy = parse(buildSessionPolicy(args({ prefix: "foo", accessLevel })));
+      expect(rawActionListContains(policy, "s3:AbortMultipartUpload")).toBe(false);
+      expect(rawActionListContains(policy, "s3:ListMultipartUploadParts")).toBe(false);
+    }
   });
 
   test("PutObjectScopedToPrefix scope omits the prefix segment for whole-bucket connections", () => {
