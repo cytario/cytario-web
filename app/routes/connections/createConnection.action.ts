@@ -7,6 +7,7 @@ import { authContext } from "~/.server/auth/authMiddleware";
 import { exchangePortalAccessToken, exchangeOrgIdToken } from "~/.server/auth/orgTokenExchange";
 import { sessionContext } from "~/.server/auth/sessionMiddleware";
 import { sessionStorage } from "~/.server/auth/sessionStorage";
+import { assertProviderEntitled } from "~/.server/connections/connectionEntitlement.server";
 import {
   createConnectionRecord,
   validateConnectionAgainstCatalogs,
@@ -239,12 +240,26 @@ export const createAction = async ({ request, context }: ActionFunctionArgs) => 
     };
   }
 
+  // A plan that does not cover the provider refuses here, under the same body
+  // a gate's deny serializes. An unavailable catalog refuses too — skipping
+  // the check would hand a free org the write the plan refuses.
+  let providerCatalog;
+  try {
+    providerCatalog = await getProviderCatalog(requestOrganization, portalAccessToken);
+  } catch (error) {
+    return {
+      formError:
+        error instanceof Error
+          ? error.message
+          : "The connection to the admin portal is unavailable right now.",
+      status: "error" as const,
+    };
+  }
+  assertProviderEntitled(providerCatalog, data.providerConnectionId, requestOrganization);
+
   // A public provider's bucket must be anonymously listable before the row is
   // written — the connection would otherwise be created unusable.
-  const providerCatalog = await getProviderCatalog(requestOrganization, portalAccessToken).catch(
-    () => undefined,
-  );
-  const providerIsPublic = providerCatalog?.providerConnections.some(
+  const providerIsPublic = providerCatalog.providerConnections.some(
     (c) => c.id === data.providerConnectionId && c.isPublic,
   );
   // Stripped for a non-public provider: the endpoint override is meaningless

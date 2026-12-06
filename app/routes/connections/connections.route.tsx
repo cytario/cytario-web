@@ -32,15 +32,22 @@ export const action = async (args: ActionFunctionArgs) => {
   if (method === "PATCH") return updateAction(args);
   if (method !== "POST") return new Response("Method not allowed", { status: 405 });
 
-  // Peek the intent on a clone so the handler can still read the body once.
+  // Peek the intent on a clone so the handler can still read the body once. An
+  // unrecognized intent is a malformed submit, never a create — treating it as
+  // one would let a typo'd intent skip the policy its own action applies.
   const intent = (await args.request.clone().formData()).get("_intent");
   switch (intent) {
+    case null:
+      return createAction(args);
     case "share":
       return shareAction(args);
     case "reapply":
       return reapplyAction(args);
     default:
-      return createAction(args);
+      return new Response(JSON.stringify({ error: `Unknown intent "${String(intent)}".` }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
   }
 };
 
