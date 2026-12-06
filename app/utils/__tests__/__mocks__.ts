@@ -46,6 +46,7 @@ const mock = {
     region: "us-east-1",
     status: "connected",
     isPublic: false,
+    entitled: true,
     ...data,
   }),
   providerRole: (data: Partial<ProviderRole> = {}): ProviderRole => ({
