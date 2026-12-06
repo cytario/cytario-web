@@ -36,6 +36,8 @@ export interface TreeNode {
   isLeaf?: boolean;
   /** `"idle"` marks a lazy stub awaiting fetch via onExpand. */
   loadState?: "idle";
+  /** Listed without being browsable — visible, deletable, never expanded. */
+  isLocked?: boolean;
 }
 
 function buildDirectoryTreeRecursive(

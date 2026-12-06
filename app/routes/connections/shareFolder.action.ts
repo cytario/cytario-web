@@ -8,6 +8,7 @@ import { authContext } from "~/.server/auth/authMiddleware";
 import { exchangePortalAccessToken, exchangeOrgIdToken } from "~/.server/auth/orgTokenExchange";
 import { sessionContext } from "~/.server/auth/sessionMiddleware";
 import { sessionStorage } from "~/.server/auth/sessionStorage";
+import { assertProviderEntitled } from "~/.server/connections/connectionEntitlement.server";
 import { getProviderCatalog } from "~/.server/providers/providerCatalog.server";
 import { assertGrantScope } from "~/routes/admin/assertAdminScope";
 import { orgPath } from "~/utils/orgPath";
@@ -64,6 +65,9 @@ export const shareAction = async ({ request, context }: ActionFunctionArgs) => {
   if (!refs.ok) {
     return { errors: refs.errors, status: "error" as const };
   }
+  // A share creates a connection on the submitted provider: the plan must cover
+  // that provider before any row or grant is written.
+  assertProviderEntitled(catalog, data.providerConnectionId, requestOrganization);
 
   try {
     const share = await createConnection(

@@ -5,7 +5,9 @@ import { authContext } from "~/.server/auth/authMiddleware";
 import { exchangePortalAccessToken, exchangeOrgIdToken } from "~/.server/auth/orgTokenExchange";
 import { sessionContext } from "~/.server/auth/sessionMiddleware";
 import { sessionStorage } from "~/.server/auth/sessionStorage";
+import { assertProviderEntitled } from "~/.server/connections/connectionEntitlement.server";
 import { prisma } from "~/.server/db/prisma";
+import { getProviderCatalog } from "~/.server/providers/providerCatalog.server";
 import { assertGrantScope } from "~/routes/admin/assertAdminScope";
 import { canModify } from "~/utils/authorization";
 import { orgPath } from "~/utils/orgPath";
@@ -44,6 +46,21 @@ export const reapplyAction = async ({ request, context }: ActionFunctionArgs) =>
   for (const grant of config.grants) {
     assertGrantScope(grant.scope, entitlements.adminScopes);
   }
+
+  // Re-applying mints a bucket-policy write session under the provider's role,
+  // so the plan must cover that provider here too.
+  let catalog;
+  try {
+    catalog = await getProviderCatalog(requestOrganization, portalAccessToken);
+  } catch (error) {
+    return {
+      formError:
+        error instanceof Error
+          ? error.message
+          : "The connection to the admin portal is unavailable right now.",
+    };
+  }
+  assertProviderEntitled(catalog, config.providerConnectionId, requestOrganization);
 
   const outcome = await applyGrantsAndRecordStatus(config, {
     user,

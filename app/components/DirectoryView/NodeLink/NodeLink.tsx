@@ -79,7 +79,10 @@ export function NodeLink({
   const activeOrg = useActiveOrg();
   const to = buildConnectionPath(node.connectionId, node.pathName, activeOrg);
   const isCurrent = Boolean(useMatch({ path: to, end: true }));
-  const clickable = isClickable(node) && !isCurrent;
+  // A locked node stays in the tree (delete allowed) but never navigates;
+  // the status indicator carries the lock state.
+  const locked = node.isLocked === true;
+  const clickable = !locked && isClickable(node) && !isCurrent;
   const ctx = useNodeContextMenu({ node, isCurrent, extraItems: contextMenuItems });
 
   // Lift right-click handler to parent's ref (no state round-trip).
@@ -117,7 +120,10 @@ export function NodeLink({
           </TruncatedText>
         </NavLink>
       ) : (
-        <div className={twMerge(ROW_CX, isCurrent && ACTIVE_CX)} {...targetProps}>
+        <div
+          className={twMerge(ROW_CX, isCurrent && ACTIVE_CX, locked && "opacity-60")}
+          {...targetProps}
+        >
           <NodeIndicator node={node} />
           <TruncatedText>
             <HighlightedName name={node.name} query={highlightQuery} />
