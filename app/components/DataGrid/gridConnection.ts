@@ -1,6 +1,7 @@
 import type { ParquetColumn } from "./getParquetSchema";
 import {
   buildCountSql,
+  buildDataViewSql,
   buildDatasetMaterializationSql,
   buildDescribePageSql,
   buildDescribeSourceSql,
@@ -8,7 +9,6 @@ import {
   buildQueryMaterializationSql,
   buildSourceSql,
   buildTableExistsSql,
-  DATASET_RELATION,
   DEFAULT_ORDINAL,
   QUERY_TABLE,
   resolveOrdinal,
@@ -200,9 +200,7 @@ export async function materializeDataset(
         );
         materializedKeys.set(connection, stateKey);
       } else if (createView) {
-        await connection.query(
-          `CREATE OR REPLACE TEMP VIEW ${DATASET_RELATION} AS SELECT * FROM ${dataset.sourceSql}`,
-        );
+        await connection.query(buildDataViewSql(dataset.sourceSql));
       }
     } catch (error) {
       materializedKeys.delete(connection);
@@ -254,6 +252,11 @@ export async function runGridQuery(
   limit: number,
 ): Promise<QueryResult> {
   return withGridConnection(dataset, async (connection) => {
+    // The `data` view dies with an evicted instance; re-creating it here is
+    // idempotent and keeps a statement runnable even when no dataset path has
+    // touched this (re)acquired connection yet.
+    await connection.query(buildDataViewSql(dataset.sourceSql));
+
     if (SPATIAL_CALL.test(sql)) {
       await ensureSpatialLoaded(connection);
     }

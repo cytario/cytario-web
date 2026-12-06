@@ -175,6 +175,11 @@ export interface DatasetMaterializationSqlOptions {
   ordinal?: string;
 }
 
+/** The `data` relation the SQL toolbar queries: the loaded file, as a view. */
+export function buildDataViewSql(sourceSql: string): string {
+  return `CREATE OR REPLACE TEMP VIEW ${DATASET_RELATION} AS SELECT * FROM ${sourceSql}`;
+}
+
 /**
  * Materializes the dataset once per sort/filter state: `row_number()` fixes the
  * display order into `__rn`, so paging reads a stable ordinal instead of
@@ -194,9 +199,7 @@ export function buildDatasetMaterializationSql({
   // not guaranteed to survive the projection.
   const windowOrder = sort ? ` (${buildOrderByClause(sort)})` : " ()";
   const statements = [
-    createView
-      ? `CREATE OR REPLACE TEMP VIEW ${DATASET_RELATION} AS SELECT * FROM ${sourceSql}`
-      : "",
+    createView ? buildDataViewSql(sourceSql) : "",
     `CREATE OR REPLACE TEMP TABLE ${ROW_TABLE} AS SELECT row_number() OVER${windowOrder} AS ${escapeSqlIdentifier(ordinal)}, * FROM (${content}) AS __rows`,
   ].filter(Boolean);
   return statements.join(";\n");
