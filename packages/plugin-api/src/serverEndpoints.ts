@@ -1,4 +1,5 @@
 import type { RouteAction, RouteLoader } from "./routes";
+import type { UserManagementAction } from "./userManagementGate";
 
 /**
  * Authentication mode for a server-only endpoint. The host restricts each
@@ -50,6 +51,15 @@ export interface ServerEndpointContribution {
   auth: ServerEndpointAuth;
   /** Default `"org"` — the endpoint acts in one organization. */
   scope?: ServerEndpointScope;
+  /**
+   * The user-management action reaching this endpoint performs, when one
+   * applies. The host consults the registered gate with it before invoking the
+   * handler; a deny answers the request in the gate's body and the handler
+   * never runs. Only an action the contribution can state up front belongs
+   * here (`runAnalysis`); an invite's counts come from the request body, so
+   * those stay with the host action that reads it.
+   */
+  userMgmtAction?: Extract<UserManagementAction, { kind: "runAnalysis" }>;
   loader?: RouteLoader;
   action?: RouteAction;
 }

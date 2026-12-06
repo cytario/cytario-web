@@ -9,7 +9,6 @@ import { DirectoryViewEmptyState } from "./DirectoryViewEmptyState";
 import { useInView } from "./useInView";
 import { ClientOnly } from "~/components/ClientOnly";
 import { GridItem } from "~/components/DirectoryView/GridItem";
-import { BucketPolicyStatusPill } from "~/components/Pills/BucketPolicyStatusPill";
 import { useCachedSignedFetchFactory } from "~/hooks/useCachedSignedFetchFactory";
 import { useCurrentUser } from "~/hooks/useCurrentUser";
 import { liveCredentials, select, selectHttpsUrl } from "~/utils/connectionsStore/selectors";
@@ -75,7 +74,7 @@ function ImagePreviewSlot({
 }
 
 function BucketCardGridItem({ node, connectionId }: { node: TreeNode; connectionId: string }) {
-  const { connectionConfig, signedFetch } = useSignedFetch(connectionId);
+  const { signedFetch } = useSignedFetch(connectionId);
   const previewResourceId = usePreviewResourceId(node, connectionId);
 
   return (
@@ -86,9 +85,7 @@ function BucketCardGridItem({ node, connectionId }: { node: TreeNode; connection
           <ImagePreviewSlot resourceId={previewResourceId} signedFetch={signedFetch} />
         ) : undefined
       }
-    >
-      {connectionConfig && <BucketPolicyStatusPill status={connectionConfig.bucketPolicyStatus} />}
-    </GridItem>
+    />
   );
 }
 

@@ -186,6 +186,28 @@ export interface ProviderResourceEnvelope {
 }
 
 /**
+ * Why the caller mints the compute role. A submit mint faces the
+ * entitlement refusal (402); a reconcile mint is housekeeping — settling
+ * and revoking work the org already owns — so it mints for a non-entitled
+ * org too and throws {@link ComputeRoleUnavailableError} when the backing
+ * connection row is gone.
+ */
+export type ComputeRolePurpose = "submit" | "reconcile";
+
+/**
+ * Thrown by a reconcile-purpose mint when the organization's backing
+ * connection row is gone — nothing exists to mint, so callers settle the
+ * org's rows rather than retrying forever. The stable `name` is the seam
+ * for plugins compiled against a contract predating the class.
+ */
+export class ComputeRoleUnavailableError extends Error {
+  constructor(organization: string) {
+    super(`No compute role available to mint for organization "${organization}"`);
+    this.name = "ComputeRoleUnavailableError";
+  }
+}
+
+/**
  * Credential-bearing signed request surface for the submit role's
  * control-plane calls and the broker's storage mint — never raw keys. The
  * plugin uses `signedFetch` to make authenticated requests; the host mints
@@ -475,8 +497,16 @@ export interface HostCapabilities {
    *   whose context carries the token's org claim). When provided, the host
    *   mints for that organization — used by the cross-org reconciler, which
    *   groups ledger rows by organization and mints per org.
+   * @param purpose - defaults to `"submit"`, which faces the entitlement
+   *   refusal (402 Response). A `"reconcile"` mint is housekeeping: it mints
+   *   for a non-entitled org too, and throws `ComputeRoleUnavailableError`
+   *   when the backing connection row is gone.
    */
-  assumeComputeRole(providerId?: string, organization?: string): Promise<ComputeRoleSession>;
+  assumeComputeRole(
+    providerId?: string,
+    organization?: string,
+    purpose?: ComputeRolePurpose,
+  ): Promise<ComputeRoleSession>;
   /**
    * Returns the job-grant callback phase's offline-capable grant — its
    * offline-session identifier and expiry. Available only during that phase.

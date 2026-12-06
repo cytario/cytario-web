@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { hostRequestStorage } from "~/.server/hostRequestContext";
 import { serverEndpointRegistry } from "~/.server/serverEndpointRegistry";
+import { userMgmtGateRegistry } from "~/.server/userManagementGateRegistry";
 import { action, loader } from "~/routes/api/plugin.$";
 
 // `authContext` is a real `createContext` token; the dispatch reads the
@@ -51,6 +52,7 @@ const VALID_JOB_BINDING = {
 
 beforeEach(() => {
   serverEndpointRegistry.__reset();
+  userMgmtGateRegistry.__reset();
   vi.clearAllMocks();
   resolveJobBindingMock.mockReset();
   process.env.RECONCILE_SECRET = "test-reconcile-secret";
@@ -58,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  userMgmtGateRegistry.__reset();
   delete process.env.RECONCILE_SECRET;
   delete process.env.PLUGIN_WEBHOOK_SECRET;
 });
@@ -308,6 +311,117 @@ describe("/api/plugin/* dispatch (SDS-CY-010094/010095)", () => {
 
     const response = (await loader(buildArgs("GET", "/api/plugin/action-only"))) as Response;
     expect(response.status).toBe(404);
+  });
+});
+
+describe("/api/plugin/* session dispatch: the endpoint's declared user-management action", () => {
+  const registerRun = (extra: Record<string, unknown>) => {
+    const actionFn = vi.fn(async () => Response.json({ status: "needs_grant" }));
+    serverEndpointRegistry.scopedFor("compute-plugin").register({
+      path: "/run",
+      auth: "session",
+      action: actionFn,
+      ...extra,
+    });
+    return actionFn;
+  };
+
+  test("a denying gate answers the run request with its 402 and call to action, and the action never runs", async () => {
+    userMgmtGateRegistry.register(({ action: gateAction }) =>
+      gateAction.kind === "runAnalysis"
+        ? {
+            kind: "deny" as const,
+            status: 402,
+            message: "Upgrade to run analyses — image analysis needs a paid plan.",
+            resolveUrl: "https://portal.example.com/billing?org=testcorp",
+            resolveLabel: "Upgrade plan",
+          }
+        : ({ kind: "continue" } as const),
+    );
+    const actionFn = registerRun({ userMgmtAction: { kind: "runAnalysis" } });
+
+    const args = buildArgs("POST", "/api/v1/testcorp/plugin/run");
+    await seedAuthUser(args, "testcorp");
+
+    // The deny throws; the route's middleware pipeline turns it into the
+    // response.
+    const thrown = await action(args).catch((error: unknown) => error);
+    expect(thrown).toBeInstanceOf(Response);
+    const response = thrown as Response;
+
+    expect(response.status).toBe(402);
+    expect(response.headers.get("Content-Type")).toBe("application/json");
+    expect(await response.json()).toEqual({
+      error: "Upgrade to run analyses — image analysis needs a paid plan.",
+      resolveUrl: "https://portal.example.com/billing?org=testcorp",
+      resolveLabel: "Upgrade plan",
+    });
+    expect(actionFn).not.toHaveBeenCalled();
+  });
+
+  test("an entitled org reaches the endpoint's action", async () => {
+    const gate = vi.fn(() => ({ kind: "continue" }) as const);
+    userMgmtGateRegistry.register(gate);
+    const actionFn = registerRun({ userMgmtAction: { kind: "runAnalysis" } });
+
+    const args = buildArgs("POST", "/api/v1/testcorp/plugin/run");
+    await seedAuthUser(args, "testcorp");
+
+    const response = (await action(args)) as Response;
+
+    expect(gate).toHaveBeenCalledWith(expect.objectContaining({ action: { kind: "runAnalysis" } }));
+    expect(actionFn).toHaveBeenCalledOnce();
+    expect(await response.json()).toEqual({ status: "needs_grant" });
+  });
+
+  test("an endpoint declaring no action is dispatched unchanged even when a gate would deny", async () => {
+    const gate = vi.fn(() => ({ kind: "deny", status: 402 }) as const);
+    userMgmtGateRegistry.register(gate);
+    const actionFn = registerRun({});
+
+    const args = buildArgs("POST", "/api/v1/testcorp/plugin/run");
+    await seedAuthUser(args, "testcorp");
+
+    const response = (await action(args)) as Response;
+
+    expect(gate).not.toHaveBeenCalled();
+    expect(actionFn).toHaveBeenCalledOnce();
+    expect(response.status).toBe(200);
+  });
+
+  test("no registered gate leaves a declared action's endpoint unaffected", async () => {
+    const actionFn = registerRun({ userMgmtAction: { kind: "runAnalysis" } });
+
+    const args = buildArgs("POST", "/api/v1/testcorp/plugin/run");
+    await seedAuthUser(args, "testcorp");
+
+    const response = (await action(args)) as Response;
+
+    expect(actionFn).toHaveBeenCalledOnce();
+    expect(response.status).toBe(200);
+  });
+
+  test("a GET on a userMgmtAction endpoint is dispatched without consulting the gate", async () => {
+    const gate = vi.fn(() => ({ kind: "deny", status: 402 }) as const);
+    userMgmtGateRegistry.register(gate);
+    const loaderFn = vi.fn(async () => Response.json({ status: "ok" }));
+
+    serverEndpointRegistry.scopedFor("compute-plugin").register({
+      path: "/run",
+      auth: "session",
+      loader: loaderFn,
+      action: vi.fn(),
+      userMgmtAction: { kind: "runAnalysis" },
+    });
+
+    const args = buildArgs("GET", "/api/v1/testcorp/plugin/run");
+    await seedAuthUser(args, "testcorp");
+
+    const response = (await loader(args)) as Response;
+
+    expect(gate).not.toHaveBeenCalled();
+    expect(loaderFn).toHaveBeenCalledOnce();
+    expect(response.status).toBe(200);
   });
 });
 

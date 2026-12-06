@@ -2,9 +2,10 @@ import { ActionFunctionArgs } from "react-router";
 
 import { authContext, authMiddleware } from "~/.server/auth/authMiddleware";
 import { pickGrantForUser } from "~/.server/auth/getSessionCredentials";
-import { getBucketCatalog } from "~/.server/providers/bucketCatalog.server";
+import { entitlementRefusal } from "~/.server/connections/connectionEntitlement.server";
+import { getBucketCatalogForService } from "~/.server/providers/bucketCatalog.server";
 import {
-  getProviderCatalog,
+  getProviderCatalogForService,
   resolveConnectionProviderWithGrants,
 } from "~/.server/providers/providerCatalog.server";
 import { requestDurationMiddleware } from "~/.server/requestDurationMiddleware";
@@ -16,18 +17,24 @@ import { getS3ProviderConfig } from "~/utils/s3Provider";
 export const middleware = [requestDurationMiddleware, authMiddleware];
 
 export const loader = async ({ params, context }: ActionFunctionArgs) => {
-  const { user } = context.get(authContext);
+  const { user, requestOrganization, lockedConnections } = context.get(authContext);
   const { id: connectionId } = params;
 
   if (!connectionId) {
     return new Response("Connection id is required", { status: 400 });
   }
 
-  const connectionConfig = await getConnection(
-    user,
-    context.get(authContext).requestOrganization,
-    connectionId,
-  );
+  // The profile embeds a role ARN and an STS endpoint — the inputs a client
+  // mints its own credentials with. A locked connection has no profile.
+  const locked = lockedConnections.find((candidate) => candidate.id === connectionId);
+  if (locked) {
+    return new Response(JSON.stringify({ error: locked.message }), {
+      status: 402,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const connectionConfig = await getConnection(user, requestOrganization, connectionId);
   if (!connectionConfig) {
     return new Response("Connection configuration not found", { status: 404 });
   }
@@ -41,8 +48,8 @@ export const loader = async ({ params, context }: ActionFunctionArgs) => {
   // user's most permissive applicable grant.
   let resolvedConnectionProvider;
   try {
-    const catalog = await getProviderCatalog(connectionConfig.organization);
-    const bucketCatalog = await getBucketCatalog(connectionConfig.organization).catch(
+    const catalog = await getProviderCatalogForService(connectionConfig.organization);
+    const bucketCatalog = await getBucketCatalogForService(connectionConfig.organization).catch(
       () => undefined,
     );
     const resolved = resolveConnectionProviderWithGrants(catalog, connectionConfig, bucketCatalog);
@@ -56,6 +63,11 @@ export const loader = async ({ params, context }: ActionFunctionArgs) => {
       return new Response("You are not a member of any group granted access to this connection.", {
         status: 403,
       });
+    }
+    // The profile embeds the role ARN and STS endpoint, so a non-entitled
+    // provider is refused here even without a gate in this build.
+    if (!resolved.isPublic && resolved.entitled === false) {
+      return entitlementRefusal(connectionConfig.organization);
     }
     resolvedConnectionProvider = {
       region: resolved.region,

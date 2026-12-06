@@ -46,6 +46,17 @@ vi.mock("@aws-sdk/client-sts", () => ({
   },
 }));
 
+const BACKING_PROVIDER_CONNECTION = {
+  id: "pc-1",
+  name: "Prod",
+  providerType: "aws",
+  endpoint: null,
+  region: "eu-central-1",
+  status: "connected",
+  isPublic: false,
+  entitled: true,
+} as ProviderCatalog["providerConnections"][number];
+
 const EMPTY_CATALOG: ProviderCatalog = {
   providerConnections: [],
   providerRoles: [],
@@ -382,7 +393,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
     const imagePullSecretRef =
       "arn:aws:secretsmanager:eu-central-1:825967678234:secret:cytario-compute/cp-1/registry-pull";
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -442,7 +453,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole returns a null imagePullSecretRef when the provider has no connected catalog", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -549,7 +560,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
         "arn:aws:secretsmanager:eu-central-1:825967678234:secret:cytario-compute/cp-1/registry-pull/ac-dev",
     };
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -602,7 +613,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole omits the map entirely on a payload that predates it", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -653,7 +664,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole resolves a named provider id among the org's connected providers (SRS-CY-37302)", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -748,7 +759,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole rejects a provider id that is not a connected provider of the org (SRS-CY-44107 analog)", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -826,7 +837,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole projects defaultResources and maxResources from the provider record (SRS-CY-415110)", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -881,7 +892,7 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
 
   test("assumeComputeRole omits defaultResources/maxResources when the provider record carries null", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -1322,6 +1333,46 @@ describe("JobLedger tenant isolation (SDS-CY-080900/010099)", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  test("record rejects a connection whose provider the plan does not entitle — the ledger would pin a mintable role", async () => {
+    vi.spyOn(prisma.connectionConfig, "findFirst").mockResolvedValue({
+      id: "c1",
+      providerConnectionId: "pc-private",
+      grants: [{ accessLevel: "read-write" }],
+    } as never);
+    getProviderCatalogMock.mockResolvedValueOnce(EMPTY_CATALOG);
+    resolveConnectionProviderWithGrantsMock.mockReturnValueOnce({
+      providerType: "aws",
+      endpoint: null,
+      region: "eu-central-1",
+      allowsSharing: false,
+      isPublic: false,
+      entitled: false,
+      grants: [{ scope: "*", roleArn: "arn:aws:iam::123:role/storage", accessLevel: "read-write" }],
+    });
+    const create = vi.spyOn(prisma.jobLedgerEntry, "create").mockResolvedValue({} as never);
+
+    await withHostRequestContext(mockRequestData, async () => {
+      await expect(
+        hostCapabilities.jobLedger().record({
+          id: "",
+          status: "Pending",
+          batchId: "batch-1",
+          offlineSessionId: "sess-1",
+          organization: "testcorp",
+          owner: "user-123",
+          inputS3Uris: [],
+          outputS3Uri: "s3://bucket/output/",
+          connectionId: "c1",
+          roleArn: "",
+          region: "",
+          s3Endpoint: null,
+          jobToken: "job-session-token",
+        }),
+      ).rejects.toMatchObject({ status: 402 });
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+
   test("record rejects an ARN-less grant (a public provider's synthesized grant) — fail closed", async () => {
     vi.spyOn(prisma.connectionConfig, "findFirst").mockResolvedValue({
       id: "c1",
@@ -1717,7 +1768,7 @@ describe("JobLedger tenant isolation (SDS-CY-080900/010099)", () => {
 
   test("assumeComputeRole(org) mints for the passed org, overriding the context org", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {
@@ -1758,9 +1809,140 @@ describe("JobLedger tenant isolation (SDS-CY-080900/010099)", () => {
     expect(getProviderCatalogMock).toHaveBeenCalledWith("othercorp", "narrow-access:othercorp");
   });
 
+  test("a reconcile-purpose mint succeeds for a non-entitled org; a submit mint still refuses (402)", async () => {
+    const nonEntitledCatalog = {
+      providerConnections: [{ ...BACKING_PROVIDER_CONNECTION, entitled: false }],
+      providerRoles: [],
+      computeProviders: [
+        {
+          id: "cp-1",
+          providerConnectionId: "pc-1",
+          displayName: "GPU Cluster",
+          region: "eu-central-1",
+          type: "AWS_BATCH",
+          typeSpecific: {
+            jobQueueArn: "arn:aws:batch:eu-central-1:825967678234:job-queue/gpu-queue",
+            jobRoleArn: "arn:aws:iam::825967678234:role/cytario/cp/job",
+            executionRoleArn: "arn:aws:iam::825967678234:role/cytario/cp/exec",
+            imagePullSecretRef: null,
+            logGroupName: "/aws/batch/cytario-compute/test",
+            defaultResources: null,
+          },
+          status: "connected",
+        },
+      ],
+      computeRoles: [
+        {
+          id: "cr-1",
+          computeProviderId: "cp-1",
+          roleArn: "arn:aws:iam::825967678234:role/cytario-cp-submit",
+          name: "submit",
+        },
+      ],
+      appCatalogs: [],
+    };
+    getProviderCatalogMock.mockResolvedValue(nonEntitledCatalog);
+    stsSendMock.mockResolvedValue({
+      Credentials: { AccessKeyId: "AKIA", SecretAccessKey: "secret", SessionToken: "token" },
+    });
+
+    await withHostRequestContext(mockRequestData, async () => {
+      const session = await hostCapabilities.assumeComputeRole(undefined, "testcorp", "reconcile");
+      expect(session.jobQueueArn).toBe(
+        "arn:aws:batch:eu-central-1:825967678234:job-queue/gpu-queue",
+      );
+      await expect(hostCapabilities.assumeComputeRole(undefined, "testcorp")).rejects.toMatchObject(
+        { status: 402 },
+      );
+    });
+  });
+
+  test("a named-provider reconcile mint succeeds for a non-entitled org — job describe/cancel/logs/list need it", async () => {
+    const nonEntitledCatalog = {
+      providerConnections: [{ ...BACKING_PROVIDER_CONNECTION, entitled: false }],
+      providerRoles: [],
+      computeProviders: [
+        {
+          id: "cp-1",
+          providerConnectionId: "pc-1",
+          displayName: "GPU Cluster",
+          region: "eu-central-1",
+          type: "AWS_BATCH",
+          typeSpecific: {
+            jobQueueArn: "arn:aws:batch:eu-central-1:825967678234:job-queue/gpu-queue",
+            jobRoleArn: "arn:aws:iam::825967678234:role/cytario/cp/job",
+            executionRoleArn: "arn:aws:iam::825967678234:role/cytario/cp/exec",
+            imagePullSecretRef: null,
+            logGroupName: "/aws/batch/cytario-compute/test",
+            defaultResources: null,
+          },
+          status: "connected",
+        },
+      ],
+      computeRoles: [
+        {
+          id: "cr-1",
+          computeProviderId: "cp-1",
+          roleArn: "arn:aws:iam::825967678234:role/cytario-cp-submit",
+          name: "submit",
+        },
+      ],
+      appCatalogs: [],
+    };
+    getProviderCatalogMock.mockResolvedValue(nonEntitledCatalog);
+    stsSendMock.mockResolvedValue({
+      Credentials: { AccessKeyId: "AKIA", SecretAccessKey: "secret", SessionToken: "token" },
+    });
+
+    await withHostRequestContext(mockRequestData, async () => {
+      // The plugin's job-management mint: named provider, context org, reconcile purpose.
+      const session = await hostCapabilities.assumeComputeRole("cp-1", undefined, "reconcile");
+      expect(session.jobQueueArn).toBe(
+        "arn:aws:batch:eu-central-1:825967678234:job-queue/gpu-queue",
+      );
+      // The same named-provider mint on the submit purpose still refuses.
+      await expect(hostCapabilities.assumeComputeRole("cp-1")).rejects.toMatchObject({
+        status: 402,
+      });
+    });
+  });
+
+  test("a reconcile-purpose mint for a gone backing row throws the typed unavailable error", async () => {
+    getProviderCatalogMock.mockResolvedValueOnce({
+      providerConnections: [],
+      providerRoles: [],
+      computeProviders: [
+        {
+          id: "cp-1",
+          providerConnectionId: "pc-1",
+          displayName: "GPU Cluster",
+          region: "eu-central-1",
+          type: "AWS_BATCH",
+          typeSpecific: {},
+          status: "connected",
+        },
+      ],
+      computeRoles: [
+        {
+          id: "cr-1",
+          computeProviderId: "cp-1",
+          roleArn: "arn:aws:iam::825967678234:role/cytario-cp-submit",
+          name: "submit",
+        },
+      ],
+      appCatalogs: [],
+    });
+
+    await withHostRequestContext(mockRequestData, async () => {
+      await expect(
+        hostCapabilities.assumeComputeRole(undefined, "testcorp", "reconcile"),
+      ).rejects.toThrow(/No compute role available to mint/);
+    });
+  });
+
   test("assumeComputeRole() with no arg uses the context org (session path)", async () => {
     getProviderCatalogMock.mockResolvedValue({
-      providerConnections: [],
+      providerConnections: [BACKING_PROVIDER_CONNECTION],
       providerRoles: [],
       computeProviders: [
         {

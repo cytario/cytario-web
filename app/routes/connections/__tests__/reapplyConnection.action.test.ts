@@ -4,6 +4,7 @@ import { authContext } from "~/.server/auth/authMiddleware";
 import { orgEntitlements } from "~/.server/auth/getUserInfo";
 import { sessionContext } from "~/.server/auth/sessionMiddleware";
 import { prisma } from "~/.server/db/prisma";
+import { getProviderCatalog } from "~/.server/providers/providerCatalog.server";
 import { applyGrantsAndRecordStatus } from "~/routes/connections/connectionGrant.server";
 import { reapplyAction } from "~/routes/connections/reapplyConnection.action";
 import mock from "~/utils/__tests__/__mocks__";
@@ -24,6 +25,13 @@ vi.mock("~/.server/db/redis", () => ({ redis: {} }));
 vi.mock("~/.server/auth/sessionStorage", () => ({
   sessionStorage: { commitSession: vi.fn(async () => "cookie") },
 }));
+vi.mock("~/.server/providers/providerCatalog.server", async () => {
+  const actual = await vi.importActual<typeof import("~/.server/providers/providerCatalog.server")>(
+    "~/.server/providers/providerCatalog.server",
+  );
+  return { ...actual, getProviderCatalog: vi.fn() };
+});
+
 vi.mock("~/routes/connections/connectionGrant.server", async () => {
   const actual = await vi.importActual<
     typeof import("~/routes/connections/connectionGrant.server")
@@ -58,6 +66,7 @@ function buildArgs(user: ReturnType<typeof mock.user>, form: Record<string, stri
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(getProviderCatalog).mockResolvedValue(mock.providerCatalog());
 });
 
 describe("reapplyAction", () => {

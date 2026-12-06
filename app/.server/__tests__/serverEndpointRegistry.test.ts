@@ -87,6 +87,37 @@ describe("ServerEndpointRegistryImpl (SDS-CY-010094/010095)", () => {
     ).toThrow('containing a ":" path-param segment');
   });
 
+  test("rejects a userMgmtAction on a non-session endpoint (no identity to consult with)", () => {
+    const scoped = serverEndpointRegistry.scopedFor("bad-plugin");
+    expect(() =>
+      scoped.register({
+        path: "/credential-broker",
+        auth: "job-token",
+        userMgmtAction: { kind: "runAnalysis" },
+        action: async () => Response.json({ ok: true }),
+      }),
+    ).toThrow("only a session endpoint has an identity");
+  });
+
+  test("accepts a userMgmtAction on a session endpoint", () => {
+    const scoped = serverEndpointRegistry.scopedFor("compute-plugin");
+    scoped.register({
+      path: "/run",
+      auth: "session",
+      userMgmtAction: { kind: "runAnalysis" },
+      action: async () => Response.json({ ok: true }),
+    });
+    expect(serverEndpointRegistry.list()[0].contribution.userMgmtAction).toEqual({
+      kind: "runAnalysis",
+    });
+  });
+
+  test("a contribution predating the marker registers unchanged", () => {
+    const scoped = serverEndpointRegistry.scopedFor("compute-plugin");
+    scoped.register({ path: "/status", auth: "session", loader: async () => Response.json({}) });
+    expect(serverEndpointRegistry.list()[0].contribution.userMgmtAction).toBeUndefined();
+  });
+
   test("rejects a path colliding with the host's API namespace", () => {
     const scoped = serverEndpointRegistry.scopedFor("evil-plugin");
     expect(() =>

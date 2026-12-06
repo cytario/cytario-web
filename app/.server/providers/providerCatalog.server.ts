@@ -1,6 +1,7 @@
 import { load as loadYaml } from "js-yaml";
 import { readFile } from "node:fs/promises";
 
+import { CONNECTIONS_API_SECRET_HEADER } from "~/.server/connections/connectionsApiAuth.server";
 import { createLabel } from "~/.server/logging";
 import { findBucketByName } from "~/.server/providers/bucketCatalog.server";
 import { createCatalogCache } from "~/.server/providers/catalogCache.server";
@@ -20,6 +21,24 @@ const label = createLabel("providers", "cyan");
 const PROVIDERS_LOOKUP_PATH = "/org/providers";
 const PROVIDERS_LOOKUP_HEADER = "X-Providers-Lookup-Secret";
 const PROVIDERS_LOOKUP_TIMEOUT_MS = 10_000;
+
+/** The portal refused the lookup's token — retryable, never memoized. */
+export class PortalLookupUnauthorizedError extends Error {
+  constructor() {
+    super("The connection to the admin portal is unavailable right now. Try again shortly.");
+    this.name = "PortalLookupUnauthorizedError";
+  }
+}
+
+/** The user-mode portal lookup requires a non-empty token — an empty one must
+ * fail closed rather than degrade to the service path (org resolved by alias,
+ * membership check skipped). */
+export class PortalUserTokenRequiredError extends Error {
+  constructor() {
+    super("The provider catalog requires a user token for this lookup.");
+    this.name = "PortalUserTokenRequiredError";
+  }
+}
 
 export const BUILTIN_PUBLIC_PROVIDER_ID = "public-datasets";
 const BUILTIN_PUBLIC_PROVIDER_NAME = "Public";
@@ -44,6 +63,7 @@ function withBuiltinPublicProvider(catalog: ProviderCatalog): ProviderCatalog {
         region: cytarioConfig.providers.builtinPublicProvider.region,
         status: "connected",
         isPublic: true,
+        entitled: true,
       },
     ],
   };
@@ -55,28 +75,41 @@ function withBuiltinPublicProvider(catalog: ProviderCatalog): ProviderCatalog {
 // memoized (backoff) so an outage fails fast instead of round-tripping the
 // portal per request.
 export const providerCatalogCache = createCatalogCache<ProviderCatalog>(
-  async (organization, accessToken) =>
+  async (organization, mode, accessToken) =>
     withBuiltinPublicProvider(
       cytarioConfig.providers.source === "portal"
-        ? await fetchPortalCatalog(organization, accessToken)
+        ? await fetchPortalCatalog(organization, mode, accessToken)
         : await loadOssCatalog(),
     ),
-  (organization) =>
-    cytarioConfig.providers.source === "portal" ? `portal:${organization}` : "oss",
+  // `portal:<org>` is shared across the tokens of one org within the burst
+  // window; the portal's per-org membership check (authMiddleware's validated
+  // org) is the boundary that makes sharing safe.
+  (organization, mode) =>
+    cytarioConfig.providers.source === "portal" ? `portal-${mode}:${organization}` : "oss",
+  (error) => error instanceof PortalLookupUnauthorizedError,
 );
 
 export async function getProviderCatalog(
   organization: string,
-  accessToken?: string,
+  accessToken: string,
 ): Promise<ProviderCatalog> {
+  if (cytarioConfig.providers.source === "portal" && !accessToken) {
+    throw new PortalUserTokenRequiredError();
+  }
   return providerCatalogCache.get(organization, accessToken);
+}
+
+/** Service-authenticated lookup: the portal resolves the org by alias via the connections-API secret, with no user bearer. */
+export async function getProviderCatalogForService(organization: string): Promise<ProviderCatalog> {
+  return providerCatalogCache.getForService(organization);
 }
 
 async function fetchPortalCatalog(
   organization: string,
+  mode: "user" | "service",
   accessToken?: string,
 ): Promise<ProviderCatalog> {
-  const { portalInternalUrl, lookupSecret } = cytarioConfig.providers;
+  const { portalInternalUrl, lookupSecret, connectionsApiSecret } = cytarioConfig.providers;
   if (!portalInternalUrl || !lookupSecret) {
     throw new Error(
       "Provider lookup is misconfigured: PORTAL_INTERNAL_URL and PROVIDERS_LOOKUP_SECRET are required in an admin-portal build.",
@@ -89,8 +122,16 @@ async function fetchPortalCatalog(
   const headers: Record<string, string> = {
     [PROVIDERS_LOOKUP_HEADER]: lookupSecret,
   };
-  if (accessToken) {
+  if (mode === "user") {
+    if (!accessToken) throw new PortalUserTokenRequiredError();
     headers["Authorization"] = `Bearer ${accessToken}`;
+  } else {
+    if (!connectionsApiSecret) {
+      throw new Error(
+        "Service-authenticated provider lookup is misconfigured: CONNECTIONS_API_SECRET is required when no user token is presented.",
+      );
+    }
+    headers[CONNECTIONS_API_SECRET_HEADER] = connectionsApiSecret;
   }
 
   let response: Response;
@@ -108,6 +149,10 @@ async function fetchPortalCatalog(
 
   if (!response.ok) {
     console.error(`${label} Provider lookup returned ${response.status}`);
+    // A user-token 401 heals on the next request, so the cache never pins it; a service-auth 401 is a bad secret and fails fast.
+    if (response.status === 401 && mode === "user") {
+      throw new PortalLookupUnauthorizedError();
+    }
     throw new Error(
       "The connection to the admin portal is unavailable right now. Try again shortly.",
     );
@@ -192,6 +237,9 @@ export interface ResolvedConnectionProviderWithGrants {
   allowsSharing: boolean;
   grants: ResolvedConnectionGrant[];
   isPublic: boolean;
+  /** False when the org's plan does not cover private providers: the connection
+   * stays listed but must never produce a credential. */
+  entitled: boolean;
 }
 
 // The portal provisions exactly one role per (connection, bucket, level), so
@@ -237,6 +285,7 @@ export function resolveConnectionProviderWithGrants(
       allowsSharing: false,
       grants,
       isPublic: true,
+      entitled: providerConnection.entitled,
     };
   }
 
@@ -265,5 +314,6 @@ export function resolveConnectionProviderWithGrants(
     allowsSharing,
     grants,
     isPublic: false,
+    entitled: providerConnection.entitled,
   };
 }
