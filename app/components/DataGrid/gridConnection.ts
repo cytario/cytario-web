@@ -9,7 +9,9 @@ import {
   buildSourceSql,
   buildTableExistsSql,
   DATASET_RELATION,
+  DEFAULT_ORDINAL,
   QUERY_TABLE,
+  resolveOrdinal,
   ROW_TABLE,
 } from "./gridQuery";
 import type { ColumnFilter, GridSort } from "./gridQuery";
@@ -22,32 +24,49 @@ import { getFileType } from "~/utils/fileType";
 /** Geometry-aware SQL needs the `spatial` extension loaded on the grid conn. */
 const SPATIAL_CALL = /\bST_[A-Za-z_]+|\bST_GeomFrom|\bspatial\b/i;
 
+type DuckDbConnection = Awaited<ReturnType<typeof createIsolatedDatabase>>;
+
+/**
+ * The slice of an Arrow table the grid reads. DuckDB-WASM bundles its own
+ * `apache-arrow`, so its `Table` is runtime-compatible but structurally
+ * distinct from this repo's; describing what we use keeps the call sites typed
+ * without importing a second copy.
+ */
+interface ArrowResultTable {
+  numRows: number;
+  get(index: number): { toJSON(): Record<string, unknown> } | null;
+}
+
 /** Arrow rows arrive as `toJSON()` records; BigInt stays a BigInt so the grid's
  *  formatter can print it without a precision-losing `Number()` round-trip. */
-const readRows = (reader: {
-  numRows: number;
-  get: (index: number) => { toJSON: () => Record<string, unknown> } | null;
-}): Record<string, unknown>[] => {
+const readRows = (table: ArrowResultTable): Record<string, unknown>[] => {
   const rows: Record<string, unknown>[] = [];
-  for (let index = 0; index < reader.numRows; index += 1) {
-    const row = reader.get(index);
+  for (let index = 0; index < table.numRows; index += 1) {
+    const row = table.get(index);
     if (row) rows.push(row.toJSON());
   }
   return rows;
 };
 
 const readFirstValue = async (
-  connection: { query: (sql: string) => Promise<unknown> },
+  connection: Pick<DuckDbConnection, "query">,
   sql: string,
 ): Promise<unknown> => {
-  const reader = (await connection.query(sql)) as {
-    numRows: number;
-    get: (index: number) => { toJSON: () => Record<string, unknown> } | null;
-  };
-  if (reader.numRows === 0) return undefined;
-  const row = reader.get(0);
+  const table = await connection.query(sql);
+  if (table.numRows === 0) return undefined;
+  const row = table.get(0);
   return row ? Object.values(row.toJSON())[0] : undefined;
 };
+
+/** Column names and `DESCRIBE` type names for a statement. */
+const describeColumns = async (
+  connection: Pick<DuckDbConnection, "query">,
+  describeSql: string,
+): Promise<ParquetColumn[]> =>
+  readRows(await connection.query(describeSql)).map((row) => ({
+    name: String(row.column_name),
+    type: String(row.column_type),
+  }));
 
 const asCount = (value: unknown): number => {
   if (typeof value === "bigint") return Number(value);
@@ -61,13 +80,21 @@ export interface DatasetRef {
   s3Uri: string;
   fileType: string;
   sourceSql: string;
+  /** Internal display-order column name, collision-free against the file. */
+  ordinal: string;
 }
 
 /** Resolve everything the grid needs to talk to DuckDB for one object. */
 export function resolveDataset(resourceId: string): DatasetRef {
   const { s3Uri } = resolveResourceId(resourceId);
   const fileType = getFileType(resourceId);
-  return { resourceId, s3Uri, fileType, sourceSql: buildSourceSql(s3Uri, fileType) };
+  return {
+    resourceId,
+    s3Uri,
+    fileType,
+    sourceSql: buildSourceSql(s3Uri, fileType),
+    ordinal: DEFAULT_ORDINAL,
+  };
 }
 
 /**
@@ -77,7 +104,7 @@ export function resolveDataset(resourceId: string): DatasetRef {
  */
 async function withGridConnection<T>(
   dataset: DatasetRef,
-  work: (connection: Awaited<ReturnType<typeof createIsolatedDatabase>>) => Promise<T>,
+  work: (connection: DuckDbConnection) => Promise<T>,
 ): Promise<T> {
   const { credentials, region, endpoint } = resolveResourceId(dataset.resourceId);
   try {
@@ -99,16 +126,14 @@ export interface GridSchema {
   /** Total rows in the object, before any filter. */
   totalRows: number;
   fileSizeBytes: number | null;
+  /** The dataset with its collision-free ordinal resolved; carry it forward. */
+  dataset: DatasetRef;
 }
 
 /** Top-level columns plus the unfiltered row count and file size. */
 export async function getGridSchema(dataset: DatasetRef): Promise<GridSchema> {
   return withGridConnection(dataset, async (connection) => {
-    const describe = await connection.query(buildDescribeSourceSql(dataset.sourceSql));
-    const columns = readRows(describe as never).map((row) => ({
-      name: String(row.column_name),
-      type: String(row.column_type),
-    }));
+    const columns = await describeColumns(connection, buildDescribeSourceSql(dataset.sourceSql));
 
     const totalRows = asCount(
       await readFirstValue(connection, `SELECT count(*) FROM ${dataset.sourceSql}`),
@@ -129,7 +154,15 @@ export async function getGridSchema(dataset: DatasetRef): Promise<GridSchema> {
       }
     }
 
-    return { columns, totalRows, fileSizeBytes };
+    return {
+      columns,
+      totalRows,
+      fileSizeBytes,
+      dataset: {
+        ...dataset,
+        ordinal: resolveOrdinal(columns.map((column) => column.name)),
+      },
+    };
   });
 }
 
@@ -162,6 +195,7 @@ export async function materializeDataset(
             filters,
             sort,
             createView,
+            ordinal: dataset.ordinal,
           }),
         );
         materializedKeys.set(connection, stateKey);
@@ -190,10 +224,9 @@ export async function readDatasetPage(
   limit: number,
 ): Promise<PageResult> {
   return withGridConnection(dataset, async (connection) => {
-    const statement = await connection.prepare(buildPageSql(ROW_TABLE));
+    const statement = await connection.prepare(buildPageSql(ROW_TABLE, dataset.ordinal));
     try {
-      const reader = await statement.query(limit, offset);
-      return { rows: readRows(reader as never) };
+      return { rows: readRows(await statement.query(limit, offset)) };
     } finally {
       await statement.close();
     }
@@ -205,6 +238,8 @@ export interface QueryResult {
   rows: Record<string, unknown>[];
   /** Row count of the whole result, not just the first page. */
   totalRows: number;
+  /** Display-order ordinal this result was materialized with. */
+  ordinal: string;
 }
 
 /**
@@ -223,26 +258,37 @@ export async function runGridQuery(
       await ensureSpatialLoaded(connection);
     }
 
+    // Second, engine-side admission test. The statement allowlist works on text
+    // and can be desynchronized by literal forms it does not model (DuckDB's
+    // E'…' backslash escaping, $$…$$ dollar quoting), which lets a
+    // `;`-separated write ride along. DuckDB's own parser sees the real
+    // statement boundary and refuses "multiple statements at once", so a
+    // statement that cannot be prepared as a single CTAS body is never run.
+    const probe = await connection.prepare(buildQueryMaterializationSql(sql));
+    probe.close();
+
     await connection.query(buildQueryMaterializationSql(sql));
 
-    const describe = await connection.query(buildDescribePageSql(QUERY_TABLE));
-    const columns = readRows(describe as never).map((row) => ({
-      name: String(row.column_name),
-      type: String(row.column_type),
-    }));
+    // The result's own column names decide the ordinal, so a user selecting a
+    // column called `__rn` still gets a real display order.
+    const described = await describeColumns(
+      connection,
+      buildDescribeSourceSql(`(${sql}) AS __probe`),
+    );
+    const ordinal = resolveOrdinal(described.map((column) => column.name));
 
+    const columns = await describeColumns(connection, buildDescribePageSql(QUERY_TABLE, ordinal));
     const totalRows = asCount(await readFirstValue(connection, buildCountSql(QUERY_TABLE)));
 
-    const statement = await connection.prepare(buildPageSql(QUERY_TABLE));
+    const statement = await connection.prepare(buildPageSql(QUERY_TABLE, ordinal));
     let rows: Record<string, unknown>[] = [];
     try {
-      const reader = await statement.query(limit, 0);
-      rows = readRows(reader as never);
+      rows = readRows(await statement.query(limit, 0));
     } finally {
       await statement.close();
     }
 
-    return { columns, rows, totalRows };
+    return { columns, rows, totalRows, ordinal };
   });
 }
 
@@ -251,12 +297,12 @@ export async function readQueryPage(
   dataset: DatasetRef,
   offset: number,
   limit: number,
+  ordinal: string,
 ): Promise<PageResult> {
   return withGridConnection(dataset, async (connection) => {
-    const statement = await connection.prepare(buildPageSql(QUERY_TABLE));
+    const statement = await connection.prepare(buildPageSql(QUERY_TABLE, ordinal));
     try {
-      const reader = await statement.query(limit, offset);
-      return { rows: readRows(reader as never) };
+      return { rows: readRows(await statement.query(limit, offset)) };
     } finally {
       await statement.close();
     }

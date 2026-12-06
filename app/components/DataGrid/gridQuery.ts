@@ -2,6 +2,9 @@ import type { ParquetColumn } from "./getParquetSchema";
 import { escapeSqlIdentifier } from "~/utils/db/escapeSqlIdentifier";
 import { escapeSqlString } from "~/utils/db/escapeSqlString";
 
+/** Default name of the internal display-order ordinal. */
+export const DEFAULT_ORDINAL = "__rn";
+
 /** Temp view the loaded dataset is exposed under, for the SQL toolbar. */
 export const DATASET_RELATION = "data";
 /** Materialized, sorted + filtered rows of the dataset, in display order. */
@@ -9,7 +12,17 @@ export const ROW_TABLE = "grid_rows";
 /** Materialized rows of a user SQL query, in display order. */
 export const QUERY_TABLE = "grid_query_rows";
 
-export const NUMERIC_FILTER_OPERATORS = ["=", "!=", ">", ">=", "<", "<=", "between"] as const;
+export const NUMERIC_FILTER_OPERATORS = [
+  "=",
+  "!=",
+  ">",
+  ">=",
+  "<",
+  "<=",
+  "between",
+  "is-null",
+  "is-not-null",
+] as const;
 export type NumericFilterOperator = (typeof NUMERIC_FILTER_OPERATORS)[number];
 
 export type BooleanFilterValue = "true" | "false" | "any";
@@ -96,12 +109,20 @@ export function buildFilterPredicate(column: string, filter: GridFilter): string
     return `${identifier} = ${filter.value === "true" ? "TRUE" : "FALSE"}`;
   }
 
+  if (filter.operator === "is-null") return `${identifier} IS NULL`;
+  if (filter.operator === "is-not-null") return `${identifier} IS NOT NULL`;
+
   const value = numericLiteral(filter.value);
   if (filter.operator !== "between") {
     return `${identifier} ${filter.operator} ${value}`;
   }
-  const other = numericLiteral(filter.upperValue ?? "");
-  const [lower, upper] = value <= other ? [value, other] : [other, value];
+  // A range with no upper bound yet is not a completed filter: it must not
+  // constrain (or throw) until both bounds are present.
+  const upperValue = filter.upperValue?.trim() ?? "";
+  if (!upperValue) return "";
+  const other = numericLiteral(upperValue);
+  // Compare numerically: "9" > "10" lexically, which would invert the range.
+  const [lower, upper] = Number(value) <= Number(other) ? [value, other] : [other, value];
   return `${identifier} BETWEEN ${lower} AND ${upper}`;
 }
 
@@ -150,6 +171,8 @@ export interface DatasetMaterializationSqlOptions {
   /** The dataset view is re-created in the same borrow as the first query, so
    *  an LRU-evicted instance still exposes `data` to the SQL toolbar. */
   createView?: boolean;
+  /** Internal display-order ordinal; see `resolveOrdinal`. */
+  ordinal?: string;
 }
 
 /**
@@ -162,6 +185,7 @@ export function buildDatasetMaterializationSql({
   filters = [],
   sort = null,
   createView = false,
+  ordinal = DEFAULT_ORDINAL,
 }: DatasetMaterializationSqlOptions): string {
   const content = ["SELECT *", `FROM ${sourceSql}`, buildWhereClause(filters)]
     .filter(Boolean)
@@ -173,31 +197,44 @@ export function buildDatasetMaterializationSql({
     createView
       ? `CREATE OR REPLACE TEMP VIEW ${DATASET_RELATION} AS SELECT * FROM ${sourceSql}`
       : "",
-    `CREATE OR REPLACE TEMP TABLE ${ROW_TABLE} AS SELECT row_number() OVER${windowOrder} AS __rn, * FROM (${content}) AS __rows`,
+    `CREATE OR REPLACE TEMP TABLE ${ROW_TABLE} AS SELECT row_number() OVER${windowOrder} AS ${escapeSqlIdentifier(ordinal)}, * FROM (${content}) AS __rows`,
   ].filter(Boolean);
   return statements.join(";\n");
 }
 
 /** Materializes a user query's result so paging does not re-run the query. */
-export function buildQueryMaterializationSql(sql: string): string {
-  return `CREATE OR REPLACE TEMP TABLE ${QUERY_TABLE} AS SELECT row_number() OVER () AS __rn, * FROM (${sql}) AS __query`;
+export function buildQueryMaterializationSql(sql: string, ordinal = DEFAULT_ORDINAL): string {
+  return `CREATE OR REPLACE TEMP TABLE ${QUERY_TABLE} AS SELECT row_number() OVER () AS ${escapeSqlIdentifier(ordinal)}, * FROM (${sql}) AS __query`;
 }
 
-/** One page in display order, without the internal `__rn` ordinal.
+/** One page in display order, without the internal ordinal.
  *  `$1` = limit, `$2` = offset. */
-export function buildPageSql(table: string): string {
-  return `${buildPageProjectionSql(table)} ORDER BY __rn LIMIT $1 OFFSET $2`;
+export function buildPageSql(table: string, ordinal = DEFAULT_ORDINAL): string {
+  return `${buildPageProjectionSql(table, ordinal)} ORDER BY ${escapeSqlIdentifier(ordinal)} LIMIT $1 OFFSET $2`;
 }
 
 /** The page's row projection — also what `DESCRIBE` must see, so the hidden
  *  ordinal never reaches the column list. */
-export function buildPageProjectionSql(table: string): string {
-  return `SELECT * EXCLUDE (__rn) FROM ${escapeSqlIdentifier(table)}`;
+export function buildPageProjectionSql(table: string, ordinal = DEFAULT_ORDINAL): string {
+  return `SELECT * EXCLUDE (${escapeSqlIdentifier(ordinal)}) FROM ${escapeSqlIdentifier(table)}`;
 }
 
 /** `DESCRIBE` of the page projection: columns exactly as the grid shows them. */
-export function buildDescribePageSql(table: string): string {
-  return `DESCRIBE ${buildPageProjectionSql(table)}`;
+export function buildDescribePageSql(table: string, ordinal = DEFAULT_ORDINAL): string {
+  return `DESCRIBE ${buildPageProjectionSql(table, ordinal)}`;
+}
+
+/**
+ * A dataset column may already be called `__rn`. `CREATE TEMP TABLE … AS SELECT
+ * row_number() AS __rn, *` would then fail (duplicate column) or, worse, rename
+ * the file's own column and drop the real ordinal, so the internal name is
+ * bumped until it is free.
+ */
+export function resolveOrdinal(columnNames: string[]): string {
+  const taken = new Set(columnNames);
+  let ordinal = DEFAULT_ORDINAL;
+  while (taken.has(ordinal)) ordinal += "_";
+  return ordinal;
 }
 
 export function buildCountSql(table: string): string {
@@ -220,17 +257,17 @@ export function buildTableExistsSql(table: string): string {
   return `SELECT count(*) AS found FROM duckdb_tables() WHERE table_name = '${escapeSqlString(table)}'`;
 }
 
-export const ALLOWED_STATEMENT_KEYWORDS = [
-  "SELECT",
-  "WITH",
-  "DESCRIBE",
-  "SUMMARIZE",
-  "EXPLAIN",
-] as const;
+/**
+ * Statements the grid can execute. `EXPLAIN` is absent deliberately: the
+ * result is materialized inside a `SELECT … FROM (<statement>)` wrapper and
+ * `EXPLAIN` cannot be nested that way (Parser Error), so admitting it only
+ * produced an error state.
+ */
+export const ALLOWED_STATEMENT_KEYWORDS = ["SELECT", "WITH", "DESCRIBE", "SUMMARIZE"] as const;
 
 /** Keywords that mutate data or engine state. The leading-token allowlist alone
- *  is not enough: `WITH x AS (…) INSERT …` and `EXPLAIN ANALYZE INSERT …` both
- *  start with an allowed token and still write. */
+ *  is not enough: `WITH x AS (…) INSERT …` starts with an allowed token and
+ *  still writes. */
 export const FORBIDDEN_STATEMENT_KEYWORDS = [
   "ALTER",
   "ATTACH",
@@ -456,13 +493,13 @@ export function classifyStatement(sql: string): StatementClassification {
   if (!keyword) {
     return {
       ok: false,
-      reason: "The query must start with SELECT, WITH, DESCRIBE, SUMMARIZE or EXPLAIN.",
+      reason: "The query must start with SELECT, WITH, DESCRIBE or SUMMARIZE.",
     };
   }
   if (!(ALLOWED_STATEMENT_KEYWORDS as readonly string[]).includes(keyword)) {
     return {
       ok: false,
-      reason: `"${keyword}" statements are not allowed here. Start the query with SELECT, WITH, DESCRIBE, SUMMARIZE or EXPLAIN.`,
+      reason: `"${keyword}" statements are not allowed here. Start the query with SELECT, WITH, DESCRIBE or SUMMARIZE.`,
     };
   }
 
