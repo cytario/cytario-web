@@ -7,6 +7,7 @@ import {
   findProviderConnection,
   findStorageRole,
   getProviderCatalog,
+  getProviderCatalogForService,
   providerCatalogCache,
   resolveConnectionProviderWithGrants,
 } from "../providerCatalog.server";
@@ -24,6 +25,7 @@ vi.mock("~/config", () => ({
       source: "oss",
       portalInternalUrl: undefined,
       lookupSecret: undefined,
+      connectionsApiSecret: undefined,
       ossConfigPath: undefined,
       catalogFailureBackoffMs: 5_000,
       builtinPublicProvider: {
@@ -39,6 +41,7 @@ const providers = cytarioConfig.providers as {
   source: "portal" | "oss";
   portalInternalUrl?: string;
   lookupSecret?: string;
+  connectionsApiSecret?: string;
   ossConfigPath?: string;
   builtinPublicProvider: { endpoint: string | null; region: string };
 };
@@ -124,6 +127,7 @@ beforeEach(() => {
   providers.source = "oss";
   providers.portalInternalUrl = undefined;
   providers.lookupSecret = undefined;
+  providers.connectionsApiSecret = undefined;
   providers.ossConfigPath = "/etc/cytario/providers.yaml";
   providers.builtinPublicProvider = {
     endpoint: "https://s3.us-east-1.amazonaws.com",
@@ -439,7 +443,7 @@ describe("getProviderCatalog (OSS build)", () => {
       ].join("\n"),
     );
 
-    const catalog = await getProviderCatalog("acme");
+    const catalog = await getProviderCatalog("acme", "");
 
     expect(readFileMock).toHaveBeenCalledWith("/etc/cytario/providers.yaml", "utf8");
     expect(catalog.providerConnections).toHaveLength(2);
@@ -448,12 +452,12 @@ describe("getProviderCatalog (OSS build)", () => {
 
   test("throws a clear error when the OSS path is unset", async () => {
     providers.ossConfigPath = undefined;
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/PROVIDERS_OSS_CONFIG_PATH/);
+    await expect(getProviderCatalog("acme", "")).rejects.toThrow(/PROVIDERS_OSS_CONFIG_PATH/);
   });
 
   test("throws when the YAML fails schema validation", async () => {
     readFileMock.mockResolvedValue("providerConnections: not-an-array\nproviderRoles: []");
-    await expect(getProviderCatalog("acme")).rejects.toThrow();
+    await expect(getProviderCatalog("acme", "")).rejects.toThrow();
   });
 });
 
@@ -477,7 +481,7 @@ describe("getProviderCatalog — built-in public provider", () => {
   test("appends the built-in public provider to the OSS catalog", async () => {
     readFileMock.mockResolvedValue(ossYaml);
 
-    const catalog = await getProviderCatalog("acme");
+    const catalog = await getProviderCatalog("acme", "");
 
     const builtin = catalog.providerConnections.find((c) => c.id === BUILTIN_PUBLIC_PROVIDER_ID);
     expect(builtin).toEqual({
@@ -488,6 +492,7 @@ describe("getProviderCatalog — built-in public provider", () => {
       region: "us-east-1",
       status: "connected",
       isPublic: true,
+      entitled: true,
     });
   });
 
@@ -495,13 +500,14 @@ describe("getProviderCatalog — built-in public provider", () => {
     providers.source = "portal";
     providers.portalInternalUrl = "http://portal.internal:4000";
     providers.lookupSecret = "s3cr3t";
+    providers.connectionsApiSecret = "conn-secret";
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(CATALOG),
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const catalog = await getProviderCatalog("acme");
+    const catalog = await getProviderCatalog("acme", "user-token");
 
     expect(catalog.providerConnections).toHaveLength(2);
     expect(catalog.providerConnections.at(-1)?.id).toBe(BUILTIN_PUBLIC_PROVIDER_ID);
@@ -512,6 +518,7 @@ describe("getProviderCatalog — built-in public provider", () => {
     providers.source = "portal";
     providers.portalInternalUrl = "http://portal.internal:4000";
     providers.lookupSecret = "s3cr3t";
+    providers.connectionsApiSecret = "conn-secret";
     const colliding = {
       ...CATALOG,
       providerConnections: [
@@ -529,7 +536,7 @@ describe("getProviderCatalog — built-in public provider", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const catalog = await getProviderCatalog("acme");
+    const catalog = await getProviderCatalog("acme", "user-token");
 
     expect(catalog.providerConnections).toHaveLength(1);
     expect(catalog.providerConnections[0].name).toBe("Org-curated public data");
@@ -539,7 +546,7 @@ describe("getProviderCatalog — built-in public provider", () => {
     providers.builtinPublicProvider = { endpoint: null, region: "us-east-1" };
     readFileMock.mockResolvedValue(ossYaml);
 
-    const catalog = await getProviderCatalog("acme");
+    const catalog = await getProviderCatalog("acme", "");
 
     expect(catalog.providerConnections).toHaveLength(1);
     expect(catalog.providerConnections.some((c) => c.id === BUILTIN_PUBLIC_PROVIDER_ID)).toBe(
@@ -551,7 +558,7 @@ describe("getProviderCatalog — built-in public provider", () => {
     providers.builtinPublicProvider = { endpoint: "http://localhost:9000", region: "us-east-2" };
     readFileMock.mockResolvedValue(ossYaml);
 
-    const catalog = await getProviderCatalog("acme");
+    const catalog = await getProviderCatalog("acme", "");
 
     const builtin = catalog.providerConnections.find((c) => c.id === BUILTIN_PUBLIC_PROVIDER_ID);
     expect(builtin?.endpoint).toBe("http://localhost:9000");
@@ -564,6 +571,7 @@ describe("getProviderCatalog (portal build)", () => {
     providers.source = "portal";
     providers.portalInternalUrl = "http://portal.internal:4000";
     providers.lookupSecret = "s3cr3t";
+    providers.connectionsApiSecret = "conn-secret";
   });
 
   test("fetches from the lookup endpoint with the shared-secret header", async () => {
@@ -573,7 +581,7 @@ describe("getProviderCatalog (portal build)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const catalog = await getProviderCatalog("acme");
+    const catalog = await getProviderCatalog("acme", "user-token");
 
     const [calledUrl, init] = fetchMock.mock.calls[0];
     expect(String(calledUrl)).toContain("http://portal.internal:4000/org/providers");
@@ -589,19 +597,21 @@ describe("getProviderCatalog (portal build)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
   });
 
   test("degrades to a clear error when the fetch throws", async () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error("ECONNREFUSED"));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
   });
 
   test("throws when portal config is incomplete", async () => {
     providers.lookupSecret = undefined;
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/PROVIDERS_LOOKUP_SECRET/);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(
+      /PROVIDERS_LOOKUP_SECRET/,
+    );
   });
 
   test("serves a catalog change on the very next request after the burst window", async () => {
@@ -619,12 +629,12 @@ describe("getProviderCatalog (portal build)", () => {
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(widened) });
     vi.stubGlobal("fetch", fetchMock);
 
-    const first = await getProviderCatalog("acme");
+    const first = await getProviderCatalog("acme", "user-token");
     expect(first.appCatalogs[0].allowedGroups).toEqual(["lab/team-a", "lab/team-b"]);
 
     await vi.advanceTimersByTimeAsync(CATALOG_BURST_WINDOW_MS);
 
-    const second = await getProviderCatalog("acme");
+    const second = await getProviderCatalog("acme", "user-token");
     expect(second.appCatalogs[0].allowedGroups).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -637,9 +647,9 @@ describe("getProviderCatalog (portal build)", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const [a, b, c] = await Promise.all([
-      getProviderCatalog("acme"),
-      getProviderCatalog("acme"),
-      getProviderCatalog("acme"),
+      getProviderCatalog("acme", "user-token"),
+      getProviderCatalog("acme", "user-token"),
+      getProviderCatalog("acme", "user-token"),
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(a).toBe(b);
@@ -653,8 +663,8 @@ describe("getProviderCatalog (portal build)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await getProviderCatalog("acme");
-    await getProviderCatalog("globex");
+    await getProviderCatalog("acme", "user-token");
+    await getProviderCatalog("globex", "user-token");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -665,9 +675,9 @@ describe("getProviderCatalog (portal build)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await getProviderCatalog("acme");
+    await getProviderCatalog("acme", "user-token");
     await vi.advanceTimersByTimeAsync(CATALOG_BURST_WINDOW_MS - 1);
-    await getProviderCatalog("acme");
+    await getProviderCatalog("acme", "user-token");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -675,10 +685,10 @@ describe("getProviderCatalog (portal build)", () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error("ECONNREFUSED"));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -689,12 +699,12 @@ describe("getProviderCatalog (portal build)", () => {
       .mockResolvedValue({ ok: true, json: () => Promise.resolve(CATALOG) });
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(BACKOFF_MS);
 
-    const catalog = await getProviderCatalog("acme");
+    const catalog = await getProviderCatalog("acme", "user-token");
     expect(catalog.providerConnections).toHaveLength(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -706,10 +716,10 @@ describe("getProviderCatalog (portal build)", () => {
       .mockRejectedValue(new Error("ECONNREFUSED"));
     vi.stubGlobal("fetch", fetchMock);
 
-    await getProviderCatalog("acme");
+    await getProviderCatalog("acme", "user-token");
     await vi.advanceTimersByTimeAsync(CATALOG_BURST_WINDOW_MS);
 
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -722,14 +732,14 @@ describe("getProviderCatalog (portal build)", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const first = getProviderCatalog("acme");
-    const second = getProviderCatalog("acme");
+    const first = getProviderCatalog("acme", "user-token");
+    const second = getProviderCatalog("acme", "user-token");
     rejectFetch(new Error("ECONNREFUSED"));
     await expect(first).rejects.toThrow(/unavailable/i);
     await expect(second).rejects.toThrow(/unavailable/i);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -740,11 +750,94 @@ describe("getProviderCatalog (portal build)", () => {
       .mockResolvedValue({ ok: true, json: () => Promise.resolve(CATALOG) });
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(getProviderCatalog("acme")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
 
-    const catalog = await getProviderCatalog("globex");
+    const catalog = await getProviderCatalog("globex", "user-token");
     expect(catalog.providerConnections).toHaveLength(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("a token-bearing lookup sends the bearer, a service lookup the connections secret", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(CATALOG),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await getProviderCatalog("acme", "user-token");
+    expect(fetchMock.mock.calls[0][1].headers["Authorization"]).toBe("Bearer user-token");
+    expect(fetchMock.mock.calls[0][1].headers["X-Connections-API-Secret"]).toBeUndefined();
+
+    const serviceCatalog = await getProviderCatalogForService("acme");
+    expect(serviceCatalog.providerConnections).toHaveLength(2);
+    const [serviceUrl, serviceInit] = fetchMock.mock.calls[1];
+    expect(String(serviceUrl)).toContain("/org/providers?org=acme");
+    expect(serviceInit.headers["X-Providers-Lookup-Secret"]).toBe("s3cr3t");
+    expect(serviceInit.headers["X-Connections-API-Secret"]).toBe("conn-secret");
+    expect(serviceInit.headers["Authorization"]).toBeUndefined();
+  });
+
+  test("a service-auth 401 is memoized (a bad secret fails fast), a token 401 is not", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401 });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getProviderCatalogForService("acme")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalogForService("acme")).rejects.toThrow(/unavailable/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const userFetch = vi.fn().mockResolvedValue({ ok: false, status: 401 });
+    vi.stubGlobal("fetch", userFetch);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
+    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
+    expect(userFetch).toHaveBeenCalledTimes(2);
+  });
+
+  test("an in-flight service failure is never handed to a token-bearing caller, nor the reverse", async () => {
+    const pending: Array<(response: unknown) => void> = [];
+    const fetchMock = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          pending.push(resolve);
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const service = getProviderCatalogForService("acme");
+    const user = getProviderCatalog("acme", "user-token");
+    expect(pending).toHaveLength(2);
+
+    // The service lookup fails; the token-bearing lookup, in flight at the
+    // same moment for the same org, must not ride along.
+    pending[0]({ ok: false, status: 503 });
+    await expect(service).rejects.toThrow(/unavailable/i);
+
+    pending[1]({ ok: true, json: () => Promise.resolve(CATALOG) });
+    const userCatalog = await user;
+    expect(userCatalog.providerConnections).toHaveLength(2);
+
+    // And the reverse: a user-mode refusal must not poison the service entry
+    // (the memoized 503 has to expire before the service key refetches).
+    await vi.advanceTimersByTimeAsync(BACKOFF_MS);
+    const serviceRetry = getProviderCatalogForService("acme");
+    expect(pending).toHaveLength(3);
+    pending[2]({ ok: true, json: () => Promise.resolve(CATALOG) });
+    await expect(serviceRetry).resolves.toBeDefined();
+  });
+
+  test("throws a clear error when the connections secret is unset for a token-less lookup", async () => {
+    providers.connectionsApiSecret = undefined;
+    await expect(getProviderCatalogForService("acme")).rejects.toThrow(/CONNECTIONS_API_SECRET/);
+  });
+
+  test("an empty user token never reaches the service path (no secret header, no service cache key)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(CATALOG),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getProviderCatalog("acme", "")).rejects.toThrow(/user token/i);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -757,6 +850,40 @@ describe("catalog payload defaults", () => {
 
   test("defaults isPublic to false when the catalog payload omits it", () => {
     expect(PARSED_CATALOG.providerConnections[0].isPublic).toBe(false);
+  });
+
+  test("defaults entitled to true when the catalog payload predates the field", () => {
+    expect(PARSED_CATALOG.providerConnections[0].entitled).toBe(true);
+  });
+
+  test("a non-entitled provider parses and reaches the resolver", () => {
+    const freeCatalog = providerCatalogSchema.parse({
+      ...CATALOG,
+      providerConnections: [{ ...CATALOG.providerConnections[0], entitled: false }],
+    });
+    expect(freeCatalog.providerConnections[0].entitled).toBe(false);
+    expect(
+      resolveConnectionProviderWithGrants(freeCatalog, {
+        providerConnectionId: "pc-1",
+        bucketName: "my-bucket",
+        grants: [{ scope: "lab/team-a", accessLevel: "read-only" }],
+      })?.entitled,
+    ).toBe(false);
+  });
+
+  test("a public connection is entitled regardless of the flag — it mints nothing either way", () => {
+    const publicCatalog = providerCatalogSchema.parse({
+      ...CATALOG,
+      providerConnections: [{ ...CATALOG.providerConnections[0], isPublic: true, entitled: false }],
+      providerRoles: [],
+    });
+    expect(
+      resolveConnectionProviderWithGrants(publicCatalog, {
+        providerConnectionId: "pc-1",
+        bucketName: "my-bucket",
+        grants: [{ scope: "lab/team-a", accessLevel: "read-only" }],
+      })?.isPublic,
+    ).toBe(true);
   });
 
   test("parses an explicitly public provider connection", () => {
