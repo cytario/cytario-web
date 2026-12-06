@@ -37,6 +37,20 @@ function beforeUnloadHandler(event: BeforeUnloadEvent): void {
 let revalidateHandler: (() => void) | undefined;
 
 /**
+ * Consumed by the objects route's shouldRevalidate: a revalidator-driven
+ * reload only re-runs the listing clientLoader when this is set, because
+ * the default URL-change guards would otherwise swallow it.
+ */
+let listingStaleForRevalidation = false;
+
+/** Test-and-clear — the route's shouldRevalidate calls this on every check. */
+export function consumeListingStale(): boolean {
+  const stale = listingStaleForRevalidation;
+  listingStaleForRevalidation = false;
+  return stale;
+}
+
+/**
  * The mounted objects route registers its revalidator here — a module-scope
  * upload outlives the route that started it, so completion must reach
  * whatever route is mounted when the batch lands.
@@ -49,6 +63,7 @@ export function setUploadRevalidator(handler: (() => void) | undefined): () => v
 }
 
 export function requestRouteRevalidation(): void {
+  listingStaleForRevalidation = true;
   revalidateHandler?.();
 }
 
