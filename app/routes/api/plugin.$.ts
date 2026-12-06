@@ -1,6 +1,11 @@
 import { type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
 
-import type { RouteAction, RouteLoader, ServerEndpointAuth } from "@cytario/plugin-api";
+import type {
+  RouteAction,
+  RouteLoader,
+  ServerEndpointAuth,
+  UserManagementAction,
+} from "@cytario/plugin-api";
 import { authContext, authMiddleware } from "~/.server/auth/authMiddleware";
 import {
   orgAgnosticHostRequestData,
@@ -13,6 +18,7 @@ import { sessionMiddleware } from "~/.server/auth/sessionMiddleware";
 import { withHostRequestContext } from "~/.server/hostRequestContext";
 import { jsonError } from "~/.server/httpResponse";
 import { serverEndpointRegistry } from "~/.server/serverEndpointRegistry";
+import { consultUserMgmtGate } from "~/.server/userManagementGate";
 
 /**
  * Plugin-contributed server-endpoint dispatch. Plugins register endpoints
@@ -61,7 +67,11 @@ const notFound = () => jsonError(404, "Not Found");
 
 async function dispatchSession(
   args: LoaderFunctionArgs | ActionFunctionArgs,
-  contribution: { loader?: RouteLoader; action?: RouteAction },
+  contribution: {
+    loader?: RouteLoader;
+    action?: RouteAction;
+    userMgmtAction?: UserManagementAction;
+  },
   params: Record<string, string | undefined>,
 ): Promise<Response> {
   // `authMiddleware` is typed as `MiddlewareFunction` (Result defaults to
@@ -72,6 +82,12 @@ async function dispatchSession(
     const identity = toIdentity(user, requestOrganization);
     const handler = isMutation(args.request.method) ? contribution.action : contribution.loader;
     if (!handler) return notFound();
+    // The endpoint declares the user-management action it performs; a deny
+    // throws the gate's 402 body before the handler runs. An endpoint that
+    // declares nothing is dispatched unchanged.
+    if (contribution.userMgmtAction && isMutation(args.request.method)) {
+      await consultUserMgmtGate(identity, contribution.userMgmtAction);
+    }
     return handler({ request: args.request, params, identity });
   })) as Response;
   return result;

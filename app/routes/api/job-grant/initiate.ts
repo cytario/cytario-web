@@ -1,12 +1,45 @@
 import type { ActionFunctionArgs } from "react-router";
 
 import { authContext, authMiddleware } from "~/.server/auth/authMiddleware";
+import { toIdentity } from "~/.server/auth/getUserInfo";
 import { storePendingSubmission } from "~/.server/auth/jobGrantStorage";
 import { generateCodeChallenge, generateCodeVerifier } from "~/.server/auth/oauthState";
 import { getWellKnownEndpoints } from "~/.server/auth/wellKnownEndpoints";
 import { createLabel } from "~/.server/logging";
 import { requestDurationMiddleware } from "~/.server/requestDurationMiddleware";
+import { serverEndpointRegistry } from "~/.server/serverEndpointRegistry";
+import { consultUserMgmtGate } from "~/.server/userManagementGate";
 import { cytarioConfig } from "~/config";
+
+/** A thrown Response carries its refusal copy in the JSON body; anything else in its message. */
+async function refusalMessage(err: unknown): Promise<string | undefined> {
+  if (err instanceof Response) {
+    return err
+      .clone()
+      .json()
+      .then((body: { error?: unknown }) =>
+        typeof body?.error === "string" ? body.error : undefined,
+      )
+      .catch(() => undefined);
+  }
+  return err instanceof Error && err.message ? err.message : undefined;
+}
+
+/** The upgrade CTA a gate refusal carries, so the initiate 402 matches the callback's. */
+async function resolveParams(
+  err: unknown,
+): Promise<{ resolveUrl?: string; resolveLabel?: string }> {
+  if (!(err instanceof Response)) return {};
+  try {
+    const body = (await err.clone().json()) as { resolveUrl?: unknown; resolveLabel?: unknown };
+    return {
+      ...(typeof body.resolveUrl === "string" ? { resolveUrl: body.resolveUrl } : {}),
+      ...(typeof body.resolveLabel === "string" ? { resolveLabel: body.resolveLabel } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
 
 const label = createLabel("job-grant", "magenta");
 
@@ -31,9 +64,31 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
     return Response.json({ error: "Job broker client not configured" }, { status: 500 });
   }
 
-  const { requestOrganization } = args.context.get(authContext);
+  const { requestOrganization, user } = args.context.get(authContext);
   if (!requestOrganization) {
     return Response.json({ error: "Active organization required" }, { status: 403 });
+  }
+
+  // The gate is consulted before anything is stored: a refusal must not start a flow whose callback would mint the offline grant first.
+  const endpoint = serverEndpointRegistry.findOrgScoped("/run");
+  if (endpoint?.contribution.userMgmtAction) {
+    try {
+      await consultUserMgmtGate(
+        toIdentity(user, requestOrganization),
+        endpoint.contribution.userMgmtAction,
+      );
+    } catch (err) {
+      const message = await refusalMessage(err);
+      const resolve = await resolveParams(err);
+      console.warn(`${label} Initiation refused by the gate: ${message ?? "gate deny"}`);
+      return Response.json(
+        {
+          error: message ?? "Job submission denied by gate.",
+          ...resolve,
+        },
+        { status: 402 },
+      );
+    }
   }
 
   const codeVerifier = generateCodeVerifier();

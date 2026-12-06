@@ -8,12 +8,14 @@ import { exchangePortalAccessToken } from "./auth/orgTokenExchange";
 import { revokeGrant as revokeGrantImpl } from "./auth/revokeGrant";
 import { catalogFetch as connectionFetchImpl } from "./catalogFetch";
 import { assumeComputeRole as assumeComputeRoleImpl } from "./computeRole";
+import { entitlementRefusal } from "./connections/connectionEntitlement.server";
 import { prisma } from "./db/prisma";
 import { hostRequestStorage } from "./hostRequestContext";
 import { createObjectStore } from "./objectStore";
 import type {
   CatalogConnectionProjection,
   ComputeConnectionProjection,
+  ComputeRolePurpose,
   ComputeRoleSession,
   ConnectionProjection,
   HostCapabilities,
@@ -133,8 +135,9 @@ class HostCapabilitiesImpl implements HostCapabilities {
   assumeComputeRole(
     providerId?: string,
     organizationOverride?: string,
+    purpose?: ComputeRolePurpose,
   ): Promise<ComputeRoleSession> {
-    return assumeComputeRoleImpl(providerId, organizationOverride);
+    return assumeComputeRoleImpl(providerId, organizationOverride, purpose);
   }
 
   exchangeToken(): Promise<TokenGrant> {
@@ -210,6 +213,11 @@ class JobLedgerImpl implements JobLedger {
       throw new Error(
         `Provider connection could not be resolved for connection ${job.connectionId}`,
       );
+    }
+    // The ledger row pins the role ARN the broker mints with hours later, so a
+    // provider the plan does not cover must be refused at submission.
+    if (!provider.isPublic && provider.entitled === false) {
+      throw entitlementRefusal(organization);
     }
     const grant = pickGrantForUser(provider, user, organization);
     if (!grant) {
