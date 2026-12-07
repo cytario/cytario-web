@@ -2,9 +2,9 @@ import { ActionFunctionArgs } from "react-router";
 
 import { authContext, authMiddleware } from "~/.server/auth/authMiddleware";
 import { pickGrantForUser } from "~/.server/auth/getSessionCredentials";
-import { getBucketCatalogForService } from "~/.server/providers/bucketCatalog.server";
+import { getBucketCatalog } from "~/.server/providers/bucketCatalog.server";
 import {
-  getProviderCatalogForService,
+  getProviderCatalog,
   resolveConnectionProviderWithGrants,
 } from "~/.server/providers/providerCatalog.server";
 import { requestDurationMiddleware } from "~/.server/requestDurationMiddleware";
@@ -45,10 +45,14 @@ export const loader = async ({ params, context }: ActionFunctionArgs) => {
   // connection and the grant-level storage roles resolved from the org
   // catalog, not on the connection. The embedded role is the downloading
   // user's most permissive applicable grant.
+  // User mode: this route has the downloading user's session, so the portal
+  // resolves the org from the exchanged token — the service path is for
+  // callers with no user context only (the job broker).
+  const accessToken = context.get(authContext).authTokens.accessToken;
   let resolvedConnectionProvider;
   try {
-    const catalog = await getProviderCatalogForService(connectionConfig.organization);
-    const bucketCatalog = await getBucketCatalogForService(connectionConfig.organization).catch(
+    const catalog = await getProviderCatalog(connectionConfig.organization, accessToken);
+    const bucketCatalog = await getBucketCatalog(connectionConfig.organization, accessToken).catch(
       () => undefined,
     );
     const resolved = resolveConnectionProviderWithGrants(catalog, connectionConfig, bucketCatalog);

@@ -1,4 +1,3 @@
-import { CONNECTIONS_API_SECRET_HEADER } from "~/.server/connections/connectionsApiAuth.server";
 import { createLabel } from "~/.server/logging";
 import { createCatalogCache } from "~/.server/providers/catalogCache.server";
 import { cytarioConfig } from "~/config";
@@ -18,8 +17,7 @@ export class PortalBucketLookupUnauthorizedError extends Error {
   }
 }
 
-/** The portal lookup's auth modes are exclusive: the user path requires a
- * non-empty token; the service secret is reserved for the service path. */
+/** The portal lookup requires a non-empty user bearer token. */
 export class BucketCatalogTokenRequiredError extends Error {
   constructor() {
     super("The bucket catalog requires a user token for this lookup.");
@@ -32,7 +30,7 @@ export class BucketCatalogTokenRequiredError extends Error {
 // staleness or unavailability the caller degrades to a clear error.
 export const bucketCatalogCache = createCatalogCache<BucketCatalog>(
   fetchPortalBuckets,
-  (organization, mode) => `portal-${mode}:${organization}`,
+  (organization) => `portal:${organization}`,
   (error) => error instanceof PortalBucketLookupUnauthorizedError,
 );
 
@@ -44,17 +42,11 @@ export async function getBucketCatalog(
   return bucketCatalogCache.get(organization, accessToken);
 }
 
-/** Service-authenticated lookup: the portal resolves the org by alias, no user bearer. */
-export async function getBucketCatalogForService(organization: string): Promise<BucketCatalog> {
-  return bucketCatalogCache.getForService(organization);
-}
-
 async function fetchPortalBuckets(
   organization: string,
-  mode: "user" | "service",
   accessToken?: string,
 ): Promise<BucketCatalog> {
-  const { portalInternalUrl, lookupSecret, connectionsApiSecret } = cytarioConfig.providers;
+  const { portalInternalUrl, lookupSecret } = cytarioConfig.providers;
   if (!portalInternalUrl || !lookupSecret) {
     throw new Error(
       "Bucket lookup is misconfigured: PORTAL_INTERNAL_URL and PROVIDERS_LOOKUP_SECRET are required in an admin-portal build.",
@@ -66,18 +58,8 @@ async function fetchPortalBuckets(
 
   const headers: Record<string, string> = {
     [BUCKETS_LOOKUP_HEADER]: lookupSecret,
+    Authorization: `Bearer ${accessToken}`,
   };
-  if (mode === "user") {
-    if (!accessToken) throw new BucketCatalogTokenRequiredError();
-    headers["Authorization"] = `Bearer ${accessToken}`;
-  } else {
-    if (!connectionsApiSecret) {
-      throw new Error(
-        "Service-authenticated bucket lookup is misconfigured: CONNECTIONS_API_SECRET is required when no user token is presented.",
-      );
-    }
-    headers[CONNECTIONS_API_SECRET_HEADER] = connectionsApiSecret;
-  }
 
   let response: Response;
   try {
@@ -94,8 +76,8 @@ async function fetchPortalBuckets(
 
   if (!response.ok) {
     console.error(`${label} Bucket lookup returned ${response.status}`);
-    // A user-token 401 heals on the next request, so the cache never pins it; a service-auth 401 is a bad secret and fails fast.
-    if (response.status === 401 && mode === "user") {
+    // A 401 heals on the next request, so the cache never pins it.
+    if (response.status === 401) {
       throw new PortalBucketLookupUnauthorizedError();
     }
     throw new Error(

@@ -10,14 +10,9 @@ import {
   parseS3Uri,
   type S3Target,
 } from "~/.server/auth/sessionPolicy";
-import { prisma } from "~/.server/db/prisma";
 import { withHostRequestContext } from "~/.server/hostRequestContext";
 import { jsonError } from "~/.server/httpResponse";
 import { createLabel } from "~/.server/logging";
-import {
-  getProviderCatalogForService,
-  resolveConnectionProviderWithGrants,
-} from "~/.server/providers/providerCatalog.server";
 import { assumeRoleWithWebIdentity, sanitizeRoleSessionName } from "~/.server/stsSession";
 
 /**
@@ -99,26 +94,10 @@ export async function action(args: ActionFunctionArgs): Promise<Response> {
         return jsonError(403, "This job predates batch credential recording; re-submit it.");
       }
 
-      // The row pins the role ARN from submission time. A job started while
-      // entitled runs to completion: the broker re-checks nothing here — the
-      // gate decided at submission, and re-deciding would strand a running
-      // container mid-job.
-      const connection = await prisma.connectionConfig.findFirst({
-        where: { id: entry.connectionId, organization: entry.organization },
-        include: { grants: true },
-      });
-      if (connection) {
-        // Service-auth lookup: the broker runs outside any user session, so a
-        // token-bearing portal request here would always 401.
-        const catalog = await getProviderCatalogForService(entry.organization);
-        const provider = resolveConnectionProviderWithGrants(catalog, connection);
-        if (!provider) {
-          console.warn(
-            `503: provider connection ${entry.connectionId} no longer resolves for job ${entry.jobId}`,
-          );
-          return jsonError(503, "The job's storage connection is temporarily unavailable.");
-        }
-      }
+      // The ledger row pins the role ARN, region, and targets from submission
+      // time — the broker consults no catalog, connection, or gate: the gate
+      // decided at submission, and a job started while entitled runs to
+      // completion.
 
       let accessToken: string | null;
       try {

@@ -1,13 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
 
 import { authContext } from "~/.server/auth/authMiddleware";
-import { getBucketCatalogForService } from "~/.server/providers/bucketCatalog.server";
-import { getProviderCatalogForService } from "~/.server/providers/providerCatalog.server";
+import { getBucketCatalog } from "~/.server/providers/bucketCatalog.server";
+import { getProviderCatalog } from "~/.server/providers/providerCatalog.server";
 import { loader } from "~/routes/api/cyberduck-profile.$id";
 import { getConnection } from "~/routes/connections/connections.server";
 import mock from "~/utils/__tests__/__mocks__";
 
-const getBucketCatalogForServiceMock = vi.hoisted(() => vi.fn());
+const getBucketCatalogMock = vi.hoisted(() => vi.fn());
 
 vi.mock("~/.server/db/prisma", () => ({ prisma: {} }));
 vi.mock("~/.server/db/redis", () => ({ redis: {} }));
@@ -15,13 +15,13 @@ vi.mock("~/.server/providers/providerCatalog.server", async () => {
   const actual = await vi.importActual<typeof import("~/.server/providers/providerCatalog.server")>(
     "~/.server/providers/providerCatalog.server",
   );
-  return { ...actual, getProviderCatalogForService: vi.fn() };
+  return { ...actual, getProviderCatalog: vi.fn() };
 });
 vi.mock("~/.server/providers/bucketCatalog.server", async () => {
   const actual = await vi.importActual<typeof import("~/.server/providers/bucketCatalog.server")>(
     "~/.server/providers/bucketCatalog.server",
   );
-  return { ...actual, getBucketCatalogForService: getBucketCatalogForServiceMock };
+  return { ...actual, getBucketCatalog: getBucketCatalogMock };
 });
 vi.mock("~/routes/connections/connections.server", () => ({
   getConnection: vi.fn(),
@@ -94,7 +94,7 @@ function rolearnOf(profileXml: string): string | undefined {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  getBucketCatalogForServiceMock.mockResolvedValue({ buckets: [] });
+  getBucketCatalogMock.mockResolvedValue({ buckets: [] });
 });
 
 describe("cyberduck-profile loader — SRS-CY-43111", () => {
@@ -102,7 +102,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
     // The profile embeds the role ARN and STS endpoint — the mint material the
     // lock refuses.
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
     const user = mock.user({
       organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
     });
@@ -120,7 +120,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
   test("a lock on a different connection leaves this profile intact", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
     const user = mock.user({
       organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
     });
@@ -135,7 +135,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
   test("C-435 regression: member of the admin-granted group gets the admin role, not grants[0]", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
     // grants[0] is the org-root read-only grant; the user must still get admin.
     const user = mock.user({
       organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
@@ -145,11 +145,14 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
     expect(response.status).toBe(200);
     expect(rolearnOf(await response.text())).toBe(ADMIN_ARN);
+    // The download rides the downloading user's session: the portal lookup
+    // goes out in user mode, with this session's access token.
+    expect(vi.mocked(getProviderCatalog)).toHaveBeenCalledWith("org1", "t");
   });
 
   test("plain org member (org-root grant only applicable) gets the read-only role", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
     const user = mock.user({ organizations: { org1: { groups: [], attributes: {} } } });
 
     const response = (await loader(buildArgs(user))) as Response;
@@ -167,7 +170,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
         ],
       }),
     );
-    vi.mocked(getProviderCatalogForService).mockResolvedValue(
+    vi.mocked(getProviderCatalog).mockResolvedValue(
       mock.providerCatalog({
         providerRoles: [
           mock.providerRole({ roleArn: ANNOTATE_ARN, accessLevel: "annotate" }),
@@ -194,7 +197,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
         grants: [mock.connectionGrant({ scope: "org1/internal", accessLevel: "annotate" })],
       }),
     );
-    vi.mocked(getProviderCatalogForService).mockResolvedValue(
+    vi.mocked(getProviderCatalog).mockResolvedValue(
       mock.providerCatalog({
         providerRoles: [mock.providerRole({ roleArn: READ_ONLY_ARN })],
       }),
@@ -213,16 +216,16 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
   test("catalog lookup failure degrades to 502", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalogForService).mockRejectedValue(new Error("catalog down"));
+    vi.mocked(getProviderCatalog).mockRejectedValue(new Error("catalog down"));
 
     const response = (await loader(buildArgs(mock.user()))) as Response;
 
     expect(response.status).toBe(502);
   });
 
-  test("the bucket catalog is fetched through the service path, not the user bearer", async () => {
+  test("the bucket catalog rides the user bearer too", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalogForService).mockResolvedValue(
+    vi.mocked(getProviderCatalog).mockResolvedValue(
       mock.providerCatalog({
         providerRoles: [
           mock.providerRole({
@@ -233,7 +236,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
         ],
       }),
     );
-    getBucketCatalogForServiceMock.mockResolvedValue(mock.bucketCatalog());
+    getBucketCatalogMock.mockResolvedValue(mock.bucketCatalog());
     const user = mock.user({
       organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
     });
@@ -241,10 +244,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
     const response = (await loader(buildArgs(user))) as Response;
 
     expect(response.status).toBe(200);
-    // Org by alias, no user token involved — a user-mode failure must be unable
-    // to pin this lookup.
-    expect(getBucketCatalogForService).toHaveBeenCalledWith("org1");
-    expect(getBucketCatalogForService).not.toHaveBeenCalledWith("org1", expect.anything());
+    expect(getBucketCatalog).toHaveBeenCalledWith("org1", "t");
   });
 
   test("connection not visible to the user is 404", async () => {
@@ -273,7 +273,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
     test("member gets a RustFS profile with the compatibility properties and no role ARN", async () => {
       vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-      vi.mocked(getProviderCatalogForService).mockResolvedValue(rustfsCatalog());
+      vi.mocked(getProviderCatalog).mockResolvedValue(rustfsCatalog());
       const user = mock.user({ organizations: { org1: { groups: [], attributes: {} } } });
 
       const response = (await loader(buildArgs(user))) as Response;
@@ -303,7 +303,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
           grants: [mock.connectionGrant({ scope: "*", accessLevel: "read-only" })],
         }),
       );
-      vi.mocked(getProviderCatalogForService).mockResolvedValue(
+      vi.mocked(getProviderCatalog).mockResolvedValue(
         mock.providerCatalog({
           providerConnections: [
             mock.providerConnection({
@@ -336,7 +336,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
   test("AWS profiles stay unchanged: no compatibility properties, role ARN embedded", async () => {
     vi.mocked(getConnection).mockResolvedValue(sharedConnection());
-    vi.mocked(getProviderCatalogForService).mockResolvedValue(sharedCatalog());
+    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
     const user = mock.user({ organizations: { org1: { groups: [], attributes: {} } } });
 
     const response = (await loader(buildArgs(user))) as Response;
@@ -369,7 +369,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
 
     test("member gets an anonymous-login profile with no OAuth, STS or rolearn", async () => {
       vi.mocked(getConnection).mockResolvedValue(publicConnection());
-      vi.mocked(getProviderCatalogForService).mockResolvedValue(publicCatalog());
+      vi.mocked(getProviderCatalog).mockResolvedValue(publicCatalog());
       const user = mock.user({
         organizations: { org1: { groups: ["org1/internal"], attributes: {} } },
       });
@@ -393,7 +393,7 @@ describe("cyberduck-profile loader — SRS-CY-43111", () => {
           grants: [mock.connectionGrant({ scope: "org1/private-team", accessLevel: "read-only" })],
         }),
       );
-      vi.mocked(getProviderCatalogForService).mockResolvedValue(publicCatalog());
+      vi.mocked(getProviderCatalog).mockResolvedValue(publicCatalog());
       const user = mock.user({ organizations: { org1: { groups: [], attributes: {} } } });
 
       const response = (await loader(buildArgs(user))) as Response;

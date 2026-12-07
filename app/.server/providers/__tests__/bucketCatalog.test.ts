@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import {
-  bucketCatalogCache,
-  findBucketByName,
-  getBucketCatalog,
-  getBucketCatalogForService,
-} from "../bucketCatalog.server";
+import { bucketCatalogCache, findBucketByName, getBucketCatalog } from "../bucketCatalog.server";
 import { cytarioConfig } from "~/config";
 
 vi.mock("~/config", () => ({
@@ -60,44 +55,9 @@ describe("getBucketCatalog (portal build)", () => {
     await getBucketCatalog("acme", "user-token");
     expect(fetchMock.mock.calls[0][1].headers["Authorization"]).toBe("Bearer user-token");
     expect(fetchMock.mock.calls[0][1].headers["X-Connections-API-Secret"]).toBeUndefined();
-
-    await getBucketCatalogForService("acme");
-    const [, serviceInit] = fetchMock.mock.calls[1];
-    expect(serviceInit.headers["X-Providers-Lookup-Secret"]).toBe("s3cr3t");
-    expect(serviceInit.headers["X-Connections-API-Secret"]).toBe("conn-secret");
-    expect(serviceInit.headers["Authorization"]).toBeUndefined();
   });
 
-  test("a token-less in-flight 401 is never handed to a token-bearing caller", async () => {
-    const pending: Array<(response: unknown) => void> = [];
-    const fetchMock = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          pending.push(resolve);
-        }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const service = getBucketCatalogForService("acme");
-    const user = getBucketCatalog("acme", "user-token");
-    expect(pending).toHaveLength(2);
-
-    pending[0]({ ok: false, status: 401 });
-    await expect(service).rejects.toThrow(/unavailable/i);
-
-    pending[1]({ ok: true, json: () => Promise.resolve(CATALOG) });
-    const userCatalog = await user;
-    expect(userCatalog.buckets).toHaveLength(1);
-  });
-
-  test("a user-token 401 is never memoized; a service-auth 401 is (fails fast)", async () => {
-    const serviceFetch = vi.fn().mockResolvedValue({ ok: false, status: 401 });
-    vi.stubGlobal("fetch", serviceFetch);
-
-    await expect(getBucketCatalogForService("acme")).rejects.toThrow(/unavailable/i);
-    await expect(getBucketCatalogForService("acme")).rejects.toThrow(/unavailable/i);
-    expect(serviceFetch).toHaveBeenCalledTimes(1);
-
+  test("a 401 is never memoized (it heals on the next request)", async () => {
     const userFetch = vi.fn().mockResolvedValue({ ok: false, status: 401 });
     vi.stubGlobal("fetch", userFetch);
     await expect(getBucketCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
@@ -105,12 +65,7 @@ describe("getBucketCatalog (portal build)", () => {
     expect(userFetch).toHaveBeenCalledTimes(2);
   });
 
-  test("throws a clear error when the connections secret is unset for a token-less lookup", async () => {
-    providers.connectionsApiSecret = undefined;
-    await expect(getBucketCatalogForService("acme")).rejects.toThrow(/CONNECTIONS_API_SECRET/);
-  });
-
-  test("an empty user token never reaches the service path (no secret header, no service fetch)", async () => {
+  test("an empty user token never reaches the portal", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(CATALOG),

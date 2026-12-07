@@ -387,24 +387,6 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
     expect(stsSendMock.mock.calls[0]?.[0].input.RoleSessionName).toContain("submitting-user-42");
   });
 
-  test("the provider-resolution lookup authenticates to the portal as a service, not with a bearer", async () => {
-    prismaConnectionFindFirstMock.mockResolvedValue({
-      id: "c1",
-      organization: "testcorp",
-      providerConnectionId: "pc-1",
-      bucketName: "data-bucket",
-      grants: [],
-    });
-
-    await action(args(buildRequest({ token: PRESENTED_TOKEN })));
-
-    const fetchMock = vi.mocked(globalThis.fetch);
-    const [, init] = fetchMock.mock.calls[0] as [URL, { headers: Record<string, string> }];
-    expect(String(fetchMock.mock.calls[0][0])).toContain("/org/providers?org=testcorp");
-    expect(init.headers["X-Connections-API-Secret"]).toBe("conn-secret");
-    expect(init.headers["Authorization"]).toBeUndefined();
-  });
-
   test("mints for a provider whose connection row still resolves — the broker re-checks nothing", async () => {
     prismaConnectionFindFirstMock.mockResolvedValue({
       id: "c1",
@@ -418,20 +400,5 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
 
     expect(response.status).toBe(200);
     expect(stsSendMock).toHaveBeenCalledTimes(1);
-  });
-
-  test("answers 503, not a refusal, when the row's provider no longer resolves in the catalog", async () => {
-    prismaConnectionFindFirstMock.mockResolvedValue({
-      id: "c1",
-      organization: "testcorp",
-      providerConnectionId: "pc-gone",
-      bucketName: "data-bucket",
-      grants: [],
-    });
-
-    const response = (await action(args(buildRequest({ token: PRESENTED_TOKEN })))) as Response;
-
-    expect(response.status).toBe(503);
-    expect(stsSendMock).not.toHaveBeenCalled();
   });
 });

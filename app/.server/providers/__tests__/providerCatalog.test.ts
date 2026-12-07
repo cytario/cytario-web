@@ -7,7 +7,6 @@ import {
   findProviderConnection,
   findStorageRole,
   getProviderCatalog,
-  getProviderCatalogForService,
   providerCatalogCache,
   resolveConnectionProviderWithGrants,
 } from "../providerCatalog.server";
@@ -756,79 +755,24 @@ describe("getProviderCatalog (portal build)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  test("a token-bearing lookup sends the bearer, a service lookup the connections secret", async () => {
+  test("a lookup sends the user bearer and the lookup secret, never the connections secret", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(CATALOG),
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await getProviderCatalog("acme", "user-token");
-    expect(fetchMock.mock.calls[0][1].headers["Authorization"]).toBe("Bearer user-token");
-    expect(fetchMock.mock.calls[0][1].headers["X-Connections-API-Secret"]).toBeUndefined();
-
-    const serviceCatalog = await getProviderCatalogForService("acme");
-    expect(serviceCatalog.providerConnections).toHaveLength(2);
-    const [serviceUrl, serviceInit] = fetchMock.mock.calls[1];
-    expect(String(serviceUrl)).toContain("/org/providers?org=acme");
-    expect(serviceInit.headers["X-Providers-Lookup-Secret"]).toBe("s3cr3t");
-    expect(serviceInit.headers["X-Connections-API-Secret"]).toBe("conn-secret");
-    expect(serviceInit.headers["Authorization"]).toBeUndefined();
+    const catalog = await getProviderCatalog("acme", "user-token");
+    expect(catalog.providerConnections).toHaveLength(2);
+    const [url, init] = fetchMock.mock.calls[0] as [URL, RequestInit];
+    const headers = init.headers as Record<string, string>;
+    expect(String(url)).toContain("/org/providers?org=acme");
+    expect(headers["Authorization"]).toBe("Bearer user-token");
+    expect(headers["X-Providers-Lookup-Secret"]).toBe("s3cr3t");
+    expect(headers["X-Connections-API-Secret"]).toBeUndefined();
   });
 
-  test("a service-auth 401 is memoized (a bad secret fails fast), a token 401 is not", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401 });
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(getProviderCatalogForService("acme")).rejects.toThrow(/unavailable/i);
-    await expect(getProviderCatalogForService("acme")).rejects.toThrow(/unavailable/i);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    const userFetch = vi.fn().mockResolvedValue({ ok: false, status: 401 });
-    vi.stubGlobal("fetch", userFetch);
-    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
-    await expect(getProviderCatalog("acme", "user-token")).rejects.toThrow(/unavailable/i);
-    expect(userFetch).toHaveBeenCalledTimes(2);
-  });
-
-  test("an in-flight service failure is never handed to a token-bearing caller, nor the reverse", async () => {
-    const pending: Array<(response: unknown) => void> = [];
-    const fetchMock = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          pending.push(resolve);
-        }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const service = getProviderCatalogForService("acme");
-    const user = getProviderCatalog("acme", "user-token");
-    expect(pending).toHaveLength(2);
-
-    // The service lookup fails; the token-bearing lookup, in flight at the
-    // same moment for the same org, must not ride along.
-    pending[0]({ ok: false, status: 503 });
-    await expect(service).rejects.toThrow(/unavailable/i);
-
-    pending[1]({ ok: true, json: () => Promise.resolve(CATALOG) });
-    const userCatalog = await user;
-    expect(userCatalog.providerConnections).toHaveLength(2);
-
-    // And the reverse: a user-mode refusal must not poison the service entry
-    // (the memoized 503 has to expire before the service key refetches).
-    await vi.advanceTimersByTimeAsync(BACKOFF_MS);
-    const serviceRetry = getProviderCatalogForService("acme");
-    expect(pending).toHaveLength(3);
-    pending[2]({ ok: true, json: () => Promise.resolve(CATALOG) });
-    await expect(serviceRetry).resolves.toBeDefined();
-  });
-
-  test("throws a clear error when the connections secret is unset for a token-less lookup", async () => {
-    providers.connectionsApiSecret = undefined;
-    await expect(getProviderCatalogForService("acme")).rejects.toThrow(/CONNECTIONS_API_SECRET/);
-  });
-
-  test("an empty user token never reaches the service path (no secret header, no service cache key)", async () => {
+  test("an empty user token never reaches the portal", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(CATALOG),
