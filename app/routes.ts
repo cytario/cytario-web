@@ -142,6 +142,18 @@ const apiRoutes = [
     file: "routes/api/job-grant/initiate.ts",
   },
   {
+    path: "/api/v1/:org/storage/uploads",
+    file: "routes/api/storage.uploads.ts",
+  },
+  {
+    path: "/api/v1/:org/storage/uploads/complete",
+    file: "routes/api/storage.uploads.complete.ts",
+  },
+  {
+    path: "/api/v1/:org/storage/uploads/abort",
+    file: "routes/api/storage.uploads.abort.ts",
+  },
+  {
     path: "/api/connections",
     file: "routes/api/connections.ts",
   },
