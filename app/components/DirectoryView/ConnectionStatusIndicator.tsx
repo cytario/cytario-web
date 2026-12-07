@@ -10,9 +10,9 @@ interface ConnectionStatusIndicatorProps {
 }
 
 const STATUS_COLORS = {
-  connected: { dot: "bg-secondary", glyph: "text-secondary" },
-  error: { dot: "bg-destructive", glyph: "text-destructive" },
-  loading: { dot: "bg-warning animate-pulse", glyph: "text-warning animate-pulse" },
+  connected: "bg-secondary",
+  error: "bg-destructive",
+  loading: "bg-warning animate-pulse",
 } as const;
 
 const STATUS_LABELS = {
@@ -29,14 +29,26 @@ const POLICY_LABELS: Record<BucketPolicyStatus, string> = {
   externally_managed: "Bucket policy managed externally",
 };
 
+/** Policy statuses a browser-rendered row can meaningfully carry. */
+const POLICY_STATUSES_WITHOUT_NONE: ReadonlySet<BucketPolicyStatus> = new Set([
+  "applied",
+  "drifted",
+  "error",
+  "externally_managed",
+]);
+
 /** The gate's reason, or the fallback when a lock carries none. */
 const LOCKED_NOTE = "Locked — your organization needs a paid plan to browse it";
 
+/** Lock glyph color — neutral, never a status color. */
+const LOCK_GLYPH_CX = "text-muted-foreground";
+
 /**
  * One indicator for every connection state: the color always carries the
- * connection status, a gate lock replaces the dot glyph, and the tooltip
- * gathers everything the row no longer shows inline (status message, the
- * lock's reason, the bucket-policy state).
+ * connection status — except a gate lock, whose glyph stays neutral (a locked
+ * row makes no health claim) while the lock's reason travels in the tooltip.
+ * The bucket-policy label appears only where a policy state applies: a locked
+ * row cannot be browsed, so it has no policy semantics to report.
  */
 export function ConnectionStatusIndicator({ connectionId }: ConnectionStatusIndicatorProps) {
   const status = useConnectionsStore(select.connectionStatus(connectionId));
@@ -47,17 +59,17 @@ export function ConnectionStatusIndicator({ connectionId }: ConnectionStatusIndi
   );
 
   const statusLabel = statusMessage ?? STATUS_LABELS[status];
-  const policyLabel = POLICY_LABELS[bucketPolicyStatus] ?? POLICY_LABELS.none;
+  const policyApplies = !locked && POLICY_STATUSES_WITHOUT_NONE.has(bucketPolicyStatus);
   const tooltip = locked
-    ? `${locked.message ?? LOCKED_NOTE} · ${statusLabel} · ${policyLabel}`
-    : `${statusLabel} · ${policyLabel}`;
-
-  const cx = locked ? STATUS_COLORS[status].glyph : STATUS_COLORS[status].dot;
+    ? (locked.message ?? LOCKED_NOTE)
+    : [statusLabel, policyApplies ? POLICY_LABELS[bucketPolicyStatus] : null]
+        .filter(Boolean)
+        .join(" · ");
 
   return (
     <Tooltip content={tooltip}>
       {locked ? (
-        <span role="img" aria-label={tooltip} className={twMerge("shrink-0", cx)}>
+        <span role="img" aria-label={tooltip} className={twMerge("shrink-0", LOCK_GLYPH_CX)}>
           <Icon icon="Lock" size="sm" />
         </span>
       ) : (
@@ -66,7 +78,7 @@ export function ConnectionStatusIndicator({ connectionId }: ConnectionStatusIndi
           aria-label={tooltip}
           className={twMerge(
             "inline-block shrink-0 w-2.5 h-2.5 rounded-full transition-colors",
-            cx,
+            STATUS_COLORS[status],
           )}
         />
       )}

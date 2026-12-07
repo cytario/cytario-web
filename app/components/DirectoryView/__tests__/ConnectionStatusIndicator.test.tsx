@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 
 import { ConnectionStatusIndicator } from "../ConnectionStatusIndicator";
 import type { BucketPolicyStatus } from "~/.generated/client";
@@ -32,6 +32,10 @@ const setConnection = (
   });
 };
 
+beforeEach(() => {
+  useConnectionsStore.setState({ connections: {}, lockedConnections: [] });
+});
+
 describe("ConnectionStatusIndicator", () => {
   test("a browsable connection shows the status dot with status and policy in the tooltip", () => {
     setConnection({ status: "connected", bucketPolicyStatus: "applied" });
@@ -48,20 +52,23 @@ describe("ConnectionStatusIndicator", () => {
 
     render(<ConnectionStatusIndicator connectionId="conn-a" />);
 
-    expect(
-      screen.getByRole("img", { name: /STS assume failed · No bucket policy/ }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /^STS assume failed$/ })).toBeInTheDocument();
   });
 
-  test("a locked connection shows the lock icon, still colored by its status", () => {
+  test("a locked connection shows a neutral lock, never a status color or label", () => {
     setConnection({ status: "connected", locked: { id: "conn-a" }, bucketPolicyStatus: "drifted" });
 
     render(<ConnectionStatusIndicator connectionId="conn-a" />);
 
     const indicator = screen.getByRole("img", {
-      name: /Locked — your organization needs a paid plan to browse it · Connected · Bucket policy drifted/,
+      name: /Locked — your organization needs a paid plan to browse it/,
     });
     expect(indicator.querySelector("svg")).not.toBeNull();
+    expect(indicator.className).toContain("text-muted-foreground");
+    expect(indicator.className).not.toContain("text-secondary");
+    expect(indicator.getAttribute("aria-label")).not.toMatch(/Connected/);
+    // A locked row has no policy semantics to report.
+    expect(indicator.getAttribute("aria-label")).not.toMatch(/Bucket policy/);
   });
 
   test("the lock reason comes from the gate when it carries one", () => {
@@ -73,9 +80,9 @@ describe("ConnectionStatusIndicator", () => {
 
     render(<ConnectionStatusIndicator connectionId="conn-a" />);
 
-    expect(
-      screen.getByRole("img", { name: /Upgrade plan to browse · Connected · No bucket policy/ }),
-    ).toBeInTheDocument();
+    const indicator = screen.getByRole("img", { name: /Upgrade plan to browse/ });
+    expect(indicator.getAttribute("aria-label")).not.toMatch(/Connected/);
+    expect(indicator.getAttribute("aria-label")).not.toMatch(/No bucket policy/);
   });
 
   test("an unknown policy value falls back to the none label", () => {
@@ -83,6 +90,6 @@ describe("ConnectionStatusIndicator", () => {
 
     render(<ConnectionStatusIndicator connectionId="conn-a" />);
 
-    expect(screen.getByRole("img", { name: /Connected · No bucket policy/ })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /^Connected$/ })).toBeInTheDocument();
   });
 });

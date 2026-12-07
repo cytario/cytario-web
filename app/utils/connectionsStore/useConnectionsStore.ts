@@ -68,11 +68,10 @@ export interface ConnectionsStore {
   lockedConnections: LockedConnection[];
   /**
    * Replace the whole store in one write; prunes entries removed server-side.
-   * Connections without credentials are kept (status `"error"`, or
-   * `"connected"` for a public/credential-less one with no mint error) so a
-   * broken connection stays visible rather than silently vanishing. A prior
-   * live probe result is preserved across re-hydration to avoid a green→yellow
-   * flicker on revalidation.
+   * Connections without credentials are kept — a public connection is
+   * credential-less by design (status `"connected"`), a broken mint surfaces
+   * as `"error"` — so the row stays visible rather than silently vanishing.
+   * A prior live probe result is preserved to avoid a flicker on rehydration.
    */
   setConnections: (
     configs: ConnectionConfigWithGrants[],
