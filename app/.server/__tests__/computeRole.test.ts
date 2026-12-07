@@ -1,13 +1,6 @@
 import { createBatchSignedFetch, resolveComputeRole } from "../computeRole";
 import type { ProviderCatalog } from "~/utils/providerCatalog.schema";
 
-vi.mock("~/config", async (importOriginal) => ({
-  cytarioConfig: {
-    ...(await importOriginal<typeof import("~/config")>()).cytarioConfig,
-    endpoints: { webapp: "https://app.cytar.io", portal: "https://admin.cytar.io" },
-  },
-}));
-
 const computeCatalog = (): ProviderCatalog =>
   ({
     providerConnections: [
@@ -74,12 +67,12 @@ describe("resolveComputeRole", () => {
     expect(backingConnection.isPublic).toBe(false);
   });
 
-  test("refuses the mint (fail closed, 402) when the backing provider row is missing", async () => {
-    const error = await Promise.resolve()
-      .then(() => resolveComputeRole(catalogWithoutBackingRow(), "cp-1", "org1"))
-      .catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(Response);
-    expect((error as Response).status).toBe(402);
+  test("a missing backing row is a config fault, not an upgrade refusal", () => {
+    // A paying org misconfigured this way must get a plain error, never the
+    // upgrade CTA or billing copy.
+    expect(() => resolveComputeRole(catalogWithoutBackingRow(), "cp-1", "org1")).toThrow(
+      /storage connection that is not connected/,
+    );
   });
 
   test("a reconcile-purpose mint for a missing backing row throws the typed unavailable error", () => {

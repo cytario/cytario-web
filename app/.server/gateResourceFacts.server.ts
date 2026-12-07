@@ -208,7 +208,7 @@ export async function gateRefusal(
 
   const refusal = new Response(
     JSON.stringify({
-      error: outcome.message ?? "This connection is not available on your plan.",
+      error: outcome.message ?? "This connection is locked.",
       ...("resolveUrl" in outcome && outcome.resolveUrl ? { resolveUrl: outcome.resolveUrl } : {}),
       ...("resolveLabel" in outcome && outcome.resolveLabel
         ? { resolveLabel: outcome.resolveLabel }
@@ -217,15 +217,4 @@ export async function gateRefusal(
     { status: 402, headers: { "Content-Type": "application/json" } },
   );
   return refusal;
-}
-
-/** Whether the gates lock this connection for this identity. No gates in the
- * build (OSS): never locked — the entitlement question belongs to a plugin, and
- * the host core carries no billing policy of its own. */
-export async function isConnectionLocked(
-  identity: Identity,
-  organization: string,
-  facts: ConnectionGateFacts,
-): Promise<boolean> {
-  return (await gateRefusal(identity, organization, facts)) !== undefined;
 }

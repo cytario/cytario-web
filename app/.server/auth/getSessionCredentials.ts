@@ -191,8 +191,8 @@ const orgCredentials = (
 // The catalog lookup is advisory: when unavailable or a reference is stale,
 // the affected connection surfaces a per-connection error rather than blocking
 // the others. Keys credentials by connection id so connections sharing a
-// bucket but resolving to different roles each get their own mint. A gated or
-// non-entitled connection never mints, and its stale credential is pruned.
+// bucket but resolving to different roles each get their own mint. A locked
+// connection never mints, and its stale credential is pruned.
 export const getAllSessionCredentials = async (
   sessionData: SessionData,
   connectionConfigs: ConnectionConfigWithGrants[],

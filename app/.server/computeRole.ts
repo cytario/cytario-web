@@ -10,9 +10,7 @@ import { mapResourceEnvelope } from "./resourceEnvelope";
 import { assumeRoleWithWebIdentity, sanitizeRoleSessionName } from "./stsSession";
 import { ComputeRoleUnavailableError } from "@cytario/plugin-api";
 import type { ComputeRolePurpose, ComputeRoleSession, SignedFetch } from "@cytario/plugin-api";
-import { cytarioConfig } from "~/config";
 import type { ComputeProvider, ComputeRole, ProviderCatalog } from "~/utils/providerCatalog.schema";
-import { UPGRADE_LABEL, UPGRADE_NOTE, upgradeUrlFor } from "~/utils/upgrade";
 
 function requireRequestData() {
   const data = hostRequestStorage.getStore();
@@ -22,18 +20,6 @@ function requireRequestData() {
     );
   }
   return data;
-}
-
-/** The non-entitled compute refusal, a 402 so the UI renders the upgrade CTA. */
-function computeEntitlementRefusal(organization: string): Response {
-  const resolveUrl = upgradeUrlFor(organization, cytarioConfig.endpoints.portal);
-  return new Response(
-    JSON.stringify({
-      error: UPGRADE_NOTE,
-      ...(resolveUrl ? { resolveUrl, resolveLabel: UPGRADE_LABEL } : {}),
-    }),
-    { status: 402, headers: { "Content-Type": "application/json" } },
-  );
 }
 
 export function resolveComputeRole(
@@ -64,7 +50,9 @@ export function resolveComputeRole(
     if (purpose === "reconcile") {
       throw new ComputeRoleUnavailableError(organization);
     }
-    throw computeEntitlementRefusal(organization);
+    throw new Error(
+      `The compute provider "${computeProvider.displayName}" is backed by a storage connection that is not connected`,
+    );
   }
   const computeRole = catalog.computeRoles.find((r) => r.computeProviderId === computeProvider.id);
   if (!computeRole) {
@@ -162,7 +150,7 @@ export async function assumeComputeRole(
   // Only STARTING a job faces the gate's verdict, and the gate decides under
   // the requesting user's identity — the reconciler's housekeeping mint and a
   // job already running are not re-decided. No gate in the build (OSS): the
-  // mint proceeds, same as the catalog's default-entitled did.
+  // mint proceeds.
   if (purpose === "submit") {
     const { user, identity } = requireRequestData();
     const refusal = await gateRefusal(identity ?? toIdentity(user, organization), organization, {
