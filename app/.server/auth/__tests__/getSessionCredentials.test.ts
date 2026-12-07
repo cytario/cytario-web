@@ -37,6 +37,7 @@ vi.mock("~/utils/s3Provider", () => ({
         s3Endpoint: isAwsS3 ? "https://s3.us-east-1.amazonaws.com" : endpoint,
         honorsInlineSessionPolicy: isAwsS3 || providerType === "rustfs",
         sendsRoleArn: providerType !== "rustfs",
+        supportsBrowserMultipartUpload: providerType === "aws" || providerType === "rustfs",
       };
     },
   ),
@@ -403,6 +404,54 @@ describe("getAllSessionCredentials", () => {
       isPublic: true,
       region: "us-west-2",
     });
+  });
+
+  test("the provider projection carries browserUploadSupported from the provider type", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(
+      mock.providerCatalog({
+        providerConnections: [
+          mock.providerConnection({ id: "pc-aws", providerType: "aws" }),
+          mock.providerConnection({
+            id: "pc-legacy",
+            providerType: "aws",
+            endpoint: "https://minio.internal:9000",
+          }),
+        ],
+      }),
+    );
+
+    const result = await getAllSessionCredentials(
+      mockSessionData,
+      [
+        mock.connectionConfig({ id: "aws-conn", name: "aws-conn", providerConnectionId: "pc-aws" }),
+        mock.connectionConfig({
+          id: "legacy-conn",
+          name: "legacy-conn",
+          providerConnectionId: "pc-legacy",
+        }),
+      ],
+      SESSION_ID,
+      "org1",
+    );
+
+    expect(result.providers["aws-conn"]?.browserUploadSupported).toBe(true);
+    // A typed aws provider keeps browser upload even on a foreign endpoint.
+    expect(result.providers["legacy-conn"]?.browserUploadSupported).toBe(true);
+  });
+
+  test("a connection whose provider cannot be resolved ships no provider entry", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(
+      mock.providerCatalog({ providerConnections: [] }),
+    );
+
+    const result = await getAllSessionCredentials(
+      mockSessionData,
+      [mock.connectionConfig({ id: "stale-conn", name: "stale-conn" })],
+      SESSION_ID,
+      "org1",
+    );
+
+    expect(result.providers["stale-conn"]).toBeUndefined();
   });
 
   test("fetches credentials for connections with expired credentials", async () => {
@@ -864,14 +913,16 @@ describe("getAllSessionCredentials", () => {
     const policyJson = call?.Policy;
     expect(policyJson).toBeDefined();
     const policy = JSON.parse(policyJson as string) as {
-      Statement: Array<{ Sid: string; Action: string; Resource: string | string[] }>;
+      Statement: Array<{ Sid: string; Action: string | string[]; Resource: string | string[] }>;
     };
     expect(policy.Statement.some((s) => s.Sid === "ListBucketScopedToPrefix")).toBe(true);
     expect(policy.Statement.some((s) => s.Sid === "GetObjectScopedToPrefix")).toBe(true);
     // The RustFS variant of the session policy: no KMS statements (RustFS has
     // none), and every resource is an S3 ARN — RustFS's parser fails the
     // whole mint on the AWS variant's `Resource: "*"`.
-    expect(policy.Statement.some((s) => s.Action.startsWith("kms:"))).toBe(false);
+    expect(policy.Statement.some((s) => [s.Action].flat().some((a) => a.startsWith("kms:")))).toBe(
+      false,
+    );
     for (const statement of policy.Statement) {
       for (const resource of [statement.Resource].flat()) {
         expect(resource).toMatch(/^arn:aws:s3:::/);
