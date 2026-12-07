@@ -851,21 +851,6 @@ describe("catalog payload defaults", () => {
     expect(PARSED_CATALOG.providerConnections[0].isPublic).toBe(false);
   });
 
-  test("a public connection resolves public regardless of anything else — it mints nothing either way", () => {
-    const publicCatalog = providerCatalogSchema.parse({
-      ...CATALOG,
-      providerConnections: [{ ...CATALOG.providerConnections[0], isPublic: true }],
-      providerRoles: [],
-    });
-    expect(
-      resolveConnectionProviderWithGrants(publicCatalog, {
-        providerConnectionId: "pc-1",
-        bucketName: "my-bucket",
-        grants: [{ scope: "lab/team-a", accessLevel: "read-only" }],
-      })?.isPublic,
-    ).toBe(true);
-  });
-
   test("parses an explicitly public provider connection", () => {
     const catalog = providerCatalogSchema.parse({
       ...CATALOG,

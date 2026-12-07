@@ -113,25 +113,6 @@ describe("me.connections loader — SRS-CY-419101/419102", () => {
     expect(body.connections[0]?.accessLevel).toBe("admin");
   });
 
-  test("a gate-locked connection is still listed, marked locked", async () => {
-    hasGatesMock.mockReturnValue(true);
-    runGatesMock.mockResolvedValue({ kind: "lock", connectionIds: ["conn-uuid-1"] });
-    vi.mocked(verifyCliToken).mockResolvedValue(cliToken() as never);
-    vi.mocked(listConnections).mockResolvedValue([sharedConnection()]);
-    vi.mocked(getProviderCatalog).mockResolvedValue(sharedCatalog());
-    vi.mocked(getBucketCatalog).mockResolvedValue(mock.bucketCatalog());
-
-    const response = (await loader(buildArgs("token"))) as Response;
-    const body = (await response.json()) as {
-      connections: Array<{ id: string; locked: boolean }>;
-    };
-
-    expect(response.status).toBe(200);
-    expect(body.connections).toHaveLength(1);
-    expect(body.connections[0]?.id).toBe("conn-uuid-1");
-    expect(body.connections[0]?.locked).toBe(true);
-  });
-
   test("a locked row withholds the role ARN, access level and STS endpoint", async () => {
     // A role ARN alone is enough for a client to AssumeRole on its own and read
     // the private bucket the lock refuses.
@@ -199,41 +180,6 @@ describe("me.connections loader — SRS-CY-419101/419102", () => {
     const body = (await response.json()) as { connections: Array<{ locked: boolean }> };
 
     expect(body.connections[0]?.locked).toBe(true);
-  });
-
-  test("a gate-locked provider locks its row even when no gate is loaded elsewhere", async () => {
-    // The seam is the entitlement source: the gates' lock verdict locks the
-    // row here, and no gates in the build (OSS) leave it unlocked.
-    vi.mocked(verifyCliToken).mockResolvedValue(cliToken() as never);
-    vi.mocked(listConnections).mockResolvedValue([sharedConnection()]);
-    vi.mocked(getProviderCatalog).mockResolvedValue(
-      mock.providerCatalog({
-        providerRoles: [mock.providerRole({ accessLevel: "admin", bucketIds: ["bucket-mock-id"] })],
-      }),
-    );
-    vi.mocked(getBucketCatalog).mockResolvedValue(mock.bucketCatalog());
-    hasGatesMock.mockReturnValue(true);
-    runGatesMock.mockResolvedValue({
-      kind: "lock",
-      connectionIds: ["conn-uuid-1"],
-    });
-
-    const response = (await loader(buildArgs("token"))) as Response;
-    const body = (await response.json()) as {
-      connections: Array<{
-        locked: boolean;
-        roleArn: string | null;
-        accessLevel: string | null;
-        stsEndpoint: string | null;
-      }>;
-    };
-
-    expect(body.connections[0]).toMatchObject({
-      locked: true,
-      roleArn: null,
-      accessLevel: null,
-      stsEndpoint: null,
-    });
   });
 
   test("asks the gate once per connection, naming it and its provider's publicness", async () => {

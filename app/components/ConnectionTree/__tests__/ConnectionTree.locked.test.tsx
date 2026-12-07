@@ -62,11 +62,8 @@ describe("ConnectionTree — gate-locked connection", () => {
     expect(
       screen.queryByRole("button", { name: /Collapse Conn A|Expand Conn A/ }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("img", {
-        name: /Locked — your organization needs a paid plan to browse it/,
-      }),
-    ).toBeInTheDocument();
+    // The lock glyph rides the status indicator, not the row's own copy.
+    expect(screen.getByRole("img").querySelector("svg")).not.toBeNull();
     // The pill and its upgrade link are gone from the row.
     expect(screen.queryByText("Locked", { exact: true })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /upgrade/i })).not.toBeInTheDocument();

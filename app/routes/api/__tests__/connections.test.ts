@@ -33,23 +33,6 @@ vi.mock("~/.server/connections/createConnection.server", async () => {
     createConnectionWithCatalogValidation: vi.fn(),
   };
 });
-vi.mock("~/config", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("~/config")>();
-  return {
-    cytarioConfig: {
-      ...actual.cytarioConfig,
-      providers: {
-        ...actual.cytarioConfig.providers,
-        source: "portal",
-        portalInternalUrl: "http://portal.internal:4000",
-        lookupSecret: "lookup-secret",
-        connectionsApiSecret: "test-connections-secret",
-        catalogFailureBackoffMs: 5_000,
-      },
-    },
-  };
-});
-
 vi.mock("~/routes/connections/connectionGrant.server", () => ({
   applyGrantsAndRecordStatus: vi.fn(),
   validateBucketRef: vi.fn(),

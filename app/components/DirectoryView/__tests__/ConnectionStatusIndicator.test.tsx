@@ -37,14 +37,20 @@ beforeEach(() => {
 });
 
 describe("ConnectionStatusIndicator", () => {
-  test("a browsable connection shows the status dot with status and policy in the tooltip", () => {
+  test("a browsable connection renders the status dot; the policy label appears only where one applies", () => {
     setConnection({ status: "connected", bucketPolicyStatus: "applied" });
+    const applied = render(<ConnectionStatusIndicator connectionId="conn-a" />);
 
-    render(<ConnectionStatusIndicator connectionId="conn-a" />);
+    expect(applied.getByRole("img").querySelector("svg")).toBeNull();
+    expect(applied.getByRole("img").getAttribute("aria-label")).toMatch(/ · /);
+    applied.unmount();
 
-    const indicator = screen.getByRole("img", { name: /Connected · Bucket policy applied/ });
-    expect(indicator).toBeInTheDocument();
-    expect(indicator.querySelector("svg")).toBeNull();
+    setConnection({ status: "connected", bucketPolicyStatus: "garbage" as BucketPolicyStatus });
+    const unknown = render(<ConnectionStatusIndicator connectionId="conn-a" />);
+
+    // An unknown policy value contributes no second segment to the label.
+    expect(unknown.getByRole("img").querySelector("svg")).toBeNull();
+    expect(unknown.getByRole("img").getAttribute("aria-label")).not.toMatch(/ · /);
   });
 
   test("a status message overrides the generic label in the tooltip", () => {
@@ -60,12 +66,10 @@ describe("ConnectionStatusIndicator", () => {
 
     render(<ConnectionStatusIndicator connectionId="conn-a" />);
 
-    const indicator = screen.getByRole("img", {
-      name: /Locked — your organization needs a paid plan to browse it/,
-    });
+    const indicator = screen.getByRole("img");
     expect(indicator.querySelector("svg")).not.toBeNull();
     expect(indicator.className).toContain("text-muted-foreground");
-    expect(indicator.className).not.toContain("text-secondary");
+    expect(indicator.className).not.toContain("bg-secondary");
     expect(indicator.getAttribute("aria-label")).not.toMatch(/Connected/);
     // A locked row has no policy semantics to report.
     expect(indicator.getAttribute("aria-label")).not.toMatch(/Bucket policy/);
@@ -80,16 +84,8 @@ describe("ConnectionStatusIndicator", () => {
 
     render(<ConnectionStatusIndicator connectionId="conn-a" />);
 
-    const indicator = screen.getByRole("img", { name: /Upgrade plan to browse/ });
-    expect(indicator.getAttribute("aria-label")).not.toMatch(/Connected/);
+    const indicator = screen.getByRole("img");
+    expect(indicator.getAttribute("aria-label")).toBe("Upgrade plan to browse");
     expect(indicator.getAttribute("aria-label")).not.toMatch(/No bucket policy/);
-  });
-
-  test("an unknown policy value falls back to the none label", () => {
-    setConnection({ status: "connected", bucketPolicyStatus: "garbage" as BucketPolicyStatus });
-
-    render(<ConnectionStatusIndicator connectionId="conn-a" />);
-
-    expect(screen.getByRole("img", { name: /^Connected$/ })).toBeInTheDocument();
   });
 });

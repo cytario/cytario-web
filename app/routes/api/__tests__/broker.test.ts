@@ -31,8 +31,8 @@ vi.mock("~/.server/db/prisma", () => ({
   prisma: { connectionConfig: { findFirst: prismaConnectionFindFirstMock } },
 }));
 
-// The entitlement re-check runs through the REAL provider-catalog cache: the
-// portal stub refuses any request without the service secret, so a mint only
+// The provider-resolution lookup runs through the REAL provider-catalog cache:
+// the portal stub refuses any request without the service secret, so a mint only
 // succeeds when the broker's service-auth lookup is wired correctly.
 vi.mock("~/config", async (importOriginal) => {
   const actual = await importOriginal<typeof import("~/config")>();
@@ -111,8 +111,7 @@ beforeEach(() => {
   resolveJobBindingMock.mockResolvedValue(BINDING);
   resolveBatchAccessTokenMock.mockResolvedValue(ACCESS_TOKEN);
   stsSendMock.mockResolvedValue(STS_CREDENTIALS);
-  // No ledger row: the entitlement re-check only ever narrows — a legacy row
-  // without its connection keeps minting.
+  // No ledger row: a legacy row without its connection keeps minting.
   prismaConnectionFindFirstMock.mockResolvedValue(null);
   providerCatalogCache.clear();
   // Portal contract: 401 without a bearer or the service secret, 200 with it.
@@ -388,7 +387,7 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
     expect(stsSendMock.mock.calls[0]?.[0].input.RoleSessionName).toContain("submitting-user-42");
   });
 
-  test("the entitlement lookup authenticates to the portal as a service, not with a bearer", async () => {
+  test("the provider-resolution lookup authenticates to the portal as a service, not with a bearer", async () => {
     prismaConnectionFindFirstMock.mockResolvedValue({
       id: "c1",
       organization: "testcorp",

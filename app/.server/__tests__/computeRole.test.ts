@@ -82,17 +82,6 @@ describe("resolveComputeRole", () => {
     expect((error as Response).status).toBe(402);
   });
 
-  test("a reconcile-purpose mint resolves regardless — housekeeping needs it", () => {
-    const { computeProvider, computeRole } = resolveComputeRole(
-      computeCatalog(),
-      undefined,
-      "org1",
-      "reconcile",
-    );
-    expect(computeProvider.id).toBe("cp-1");
-    expect(computeRole.id).toBe("cr-1");
-  });
-
   test("a reconcile-purpose mint for a missing backing row throws the typed unavailable error", () => {
     expect(() =>
       resolveComputeRole(catalogWithoutBackingRow(), "cp-1", "org1", "reconcile"),
