@@ -51,6 +51,15 @@ describe("ConnectionStatusIndicator", () => {
     // An unknown policy value contributes no second segment to the label.
     expect(unknown.getByRole("img").querySelector("svg")).toBeNull();
     expect(unknown.getByRole("img").getAttribute("aria-label")).not.toMatch(/ · /);
+    unknown.unmount();
+  });
+
+  test("a policy-carrying row shows its label as visible text next to the dot", () => {
+    setConnection({ status: "connected", bucketPolicyStatus: "externally_managed" });
+
+    render(<ConnectionStatusIndicator connectionId="conn-a" />);
+
+    expect(screen.getByText("Managed externally")).toBeInTheDocument();
   });
 
   test("a status message overrides the generic label in the tooltip", () => {

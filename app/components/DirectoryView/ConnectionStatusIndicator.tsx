@@ -29,6 +29,14 @@ const POLICY_LABELS: Record<BucketPolicyStatus, string> = {
   externally_managed: "Bucket policy managed externally",
 };
 
+/** The label a policy-carrying row shows next to the status dot. */
+const POLICY_SHORT_LABELS: Record<string, string> = {
+  applied: "Applied",
+  drifted: "Drifted",
+  error: "Policy error",
+  externally_managed: "Managed externally",
+};
+
 /** Policy statuses a browser-rendered row can meaningfully carry. */
 const POLICY_STATUSES_WITHOUT_NONE: ReadonlySet<BucketPolicyStatus> = new Set([
   "applied",
@@ -73,14 +81,21 @@ export function ConnectionStatusIndicator({ connectionId }: ConnectionStatusIndi
           <Icon icon="Lock" size="sm" />
         </span>
       ) : (
-        <span
-          role="img"
-          aria-label={tooltip}
-          className={twMerge(
-            "inline-block shrink-0 w-2.5 h-2.5 rounded-full transition-colors",
-            STATUS_COLORS[status],
-          )}
-        />
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <span
+            role="img"
+            aria-label={tooltip}
+            className={twMerge(
+              "inline-block w-2.5 h-2.5 rounded-full transition-colors",
+              STATUS_COLORS[status],
+            )}
+          />
+          {policyApplies ? (
+            <span className="text-xs text-muted-foreground">
+              {POLICY_SHORT_LABELS[bucketPolicyStatus]}
+            </span>
+          ) : null}
+        </span>
       )}
     </Tooltip>
   );
