@@ -7,6 +7,7 @@ import {
   EXTERNAL_BUCKET_POLICY_STATUS,
   createConnectionWithCatalogValidation,
 } from "~/.server/connections/createConnection.server";
+import { prisma } from "~/.server/db/prisma";
 import { jsonError } from "~/.server/httpResponse";
 import { createLabel } from "~/.server/logging";
 import { serviceConnectionSchema } from "~/routes/connections/connection.schema";
@@ -55,6 +56,30 @@ function toServiceConnection(connection: {
 }
 
 /**
+ * `DELETE /api/connections?org=<alias>&id=<uuid>` — remove one connection
+ * row (its grants cascade). Tenant-scoped like the create: the (id, org)
+ * pair must match, so a leaked id cannot cross tenants. 404 when the row is
+ * already gone — the desired state, same contract the portal's client maps
+ * to `deleted: false`.
+ */
+async function deleteConnection({ request }: ActionFunctionArgs): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const org = params.get("org");
+  const id = params.get("id");
+  if (!org || !id) {
+    return jsonError(400, "Query parameters `org` and `id` are required");
+  }
+
+  const { count } = await prisma.connectionConfig.deleteMany({
+    where: { id, organization: org },
+  });
+  if (count === 0) {
+    return jsonError(404, "Connection not found");
+  }
+  return Response.json({ deleted: true }, { headers: { "Content-Type": "application/json" } });
+}
+
+/**
  * `GET /api/connections?org=<alias>` — list an organization's connections.
  * The caller is a trusted service presenting the deployment's shared
  * secret, so there is no session-user visibility filter (the admin portal
@@ -92,6 +117,10 @@ export async function loader(args: LoaderFunctionArgs): Promise<Response> {
 export async function action(args: ActionFunctionArgs): Promise<Response> {
   const unauthorized = requireConnectionsApiSecret(args.request);
   if (unauthorized) return unauthorized;
+
+  if (args.request.method === "DELETE") {
+    return deleteConnection(args);
+  }
 
   let raw: unknown;
   try {
