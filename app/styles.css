@@ -1,16 +1,20 @@
 /**
- * Tailwind entry. Import order matters, twice over:
- * 1. The design package's compiled css (styles.css → dist) must come BEFORE
- *    tailwindcss: it is a full compiled stylesheet whose own @layer utilities
- *    duplicate common utility classes (.grid-cols-1, …) — imported after
- *    tailwind, those duplicates would out-rank our own (container-variant)
- *    utilities within the shared utilities layer.
- * 2. The design catalog (tokens.css, including the namespace resets that
- *    kill off-catalog default utilities) must merge AFTER the default theme
- *    so its declarations win. It contains only @theme blocks — no CSS output.
+ * Tailwind entry. This app is the single utility emitter: it imports
+ * Tailwind, the design system's theme (tokens, fonts, plugins, dark
+ * variant) and its component vocabulary (via the @source scan), but not
+ * design's compiled utilities — importing both emits every shared utility
+ * twice inside one @layer utilities, where emission order decides the
+ * winner. That is how a plain .grid-cols-1 rule came to sort after its own
+ * @media sm: step and grids lost their responsive column (design v12, Dec
+ * 6 2026 — the compute parameter form rendered one column at every width).
+ *
+ * This is the consumer-app half of the library pattern documented at
+ * https://tailwindcss.com/docs/theme#sharing-your-theme-variables — a
+ * design package ships its theme as CSS, the app imports that theme and
+ * lets its own Tailwind build compile the utilities once.
  */
-@import "@cytario/design/styles.css";
 @import "tailwindcss";
+@import "@cytario/design/styles/theme.css";
 @import "@cytario/design/styles/tokens.css";
 /* Height-step variant: Tailwind ships no height breakpoints, so register one
    for viewport height (the sidebar span is viewport minus chrome). */
