@@ -8,7 +8,9 @@ import {
 } from "@aws-sdk/client-s3";
 
 import type { ConnectionConfigWithGrants } from "./auth/authMiddleware";
+import { toIdentity } from "./auth/getUserInfo";
 import { exchangePortalAccessToken, exchangeOrgIdToken } from "./auth/orgTokenExchange";
+import { gateRefusal } from "./gateResourceFacts.server";
 import { hostRequestStorage } from "./hostRequestContext";
 import { getBucketCatalog } from "./providers/bucketCatalog.server";
 import {
@@ -75,6 +77,14 @@ async function resolveWritableConnection(
   if (!connectionProvider) {
     throw new Error(`Connection "${connectionId}" has a stale provider reference`);
   }
+  // This surface mints its own STS session straight from the catalog, outside
+  // the credential pass, so the gate's verdict has to be asked here too.
+  const refusal = await gateRefusal(
+    requireRequestData().identity ?? toIdentity(requireRequestData().user, organization),
+    organization,
+    { connectionId, isPublic: connectionProvider.isPublic },
+  );
+  if (refusal) throw refusal;
 
   if (requireWrite && !permitsGeneralWrite(connectionProvider.grants)) {
     throw new Error(

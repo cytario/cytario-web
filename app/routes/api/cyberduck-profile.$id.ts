@@ -16,18 +16,24 @@ import { getS3ProviderConfig } from "~/utils/s3Provider";
 export const middleware = [requestDurationMiddleware, authMiddleware];
 
 export const loader = async ({ params, context }: ActionFunctionArgs) => {
-  const { user } = context.get(authContext);
+  const { user, requestOrganization, lockedConnections } = context.get(authContext);
   const { id: connectionId } = params;
 
   if (!connectionId) {
     return new Response("Connection id is required", { status: 400 });
   }
 
-  const connectionConfig = await getConnection(
-    user,
-    context.get(authContext).requestOrganization,
-    connectionId,
-  );
+  // The profile embeds a role ARN and an STS endpoint — the inputs a client
+  // mints its own credentials with. A locked connection has no profile.
+  const locked = lockedConnections.find((candidate) => candidate.id === connectionId);
+  if (locked) {
+    return new Response(JSON.stringify({ error: locked.message }), {
+      status: 402,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const connectionConfig = await getConnection(user, requestOrganization, connectionId);
   if (!connectionConfig) {
     return new Response("Connection configuration not found", { status: 404 });
   }
@@ -39,10 +45,14 @@ export const loader = async ({ params, context }: ActionFunctionArgs) => {
   // connection and the grant-level storage roles resolved from the org
   // catalog, not on the connection. The embedded role is the downloading
   // user's most permissive applicable grant.
+  // User mode: this route has the downloading user's session, so the portal
+  // resolves the org from the exchanged token — the service path is for
+  // callers with no user context only (the job broker).
+  const accessToken = context.get(authContext).authTokens.accessToken;
   let resolvedConnectionProvider;
   try {
-    const catalog = await getProviderCatalog(connectionConfig.organization);
-    const bucketCatalog = await getBucketCatalog(connectionConfig.organization).catch(
+    const catalog = await getProviderCatalog(connectionConfig.organization, accessToken);
+    const bucketCatalog = await getBucketCatalog(connectionConfig.organization, accessToken).catch(
       () => undefined,
     );
     const resolved = resolveConnectionProviderWithGrants(catalog, connectionConfig, bucketCatalog);

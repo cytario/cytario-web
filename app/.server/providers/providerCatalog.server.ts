@@ -21,6 +21,24 @@ const PROVIDERS_LOOKUP_PATH = "/org/providers";
 const PROVIDERS_LOOKUP_HEADER = "X-Providers-Lookup-Secret";
 const PROVIDERS_LOOKUP_TIMEOUT_MS = 10_000;
 
+/** The portal refused the lookup's token — retryable, never memoized. */
+export class PortalLookupUnauthorizedError extends Error {
+  constructor() {
+    super("The connection to the admin portal is unavailable right now. Try again shortly.");
+    this.name = "PortalLookupUnauthorizedError";
+  }
+}
+
+/** The portal lookup requires a non-empty token — an empty one must
+ * fail closed rather than degrade to the service path (org resolved by alias,
+ * membership check skipped). */
+export class PortalUserTokenRequiredError extends Error {
+  constructor() {
+    super("The provider catalog requires a user token for this lookup.");
+    this.name = "PortalUserTokenRequiredError";
+  }
+}
+
 export const BUILTIN_PUBLIC_PROVIDER_ID = "public-datasets";
 const BUILTIN_PUBLIC_PROVIDER_NAME = "Public";
 
@@ -61,14 +79,21 @@ export const providerCatalogCache = createCatalogCache<ProviderCatalog>(
         ? await fetchPortalCatalog(organization, accessToken)
         : await loadOssCatalog(),
     ),
+  // `portal:<org>` is shared across the tokens of one org within the burst
+  // window; the portal's per-org membership check (authMiddleware's validated
+  // org) is the boundary that makes sharing safe.
   (organization) =>
     cytarioConfig.providers.source === "portal" ? `portal:${organization}` : "oss",
+  (error) => error instanceof PortalLookupUnauthorizedError,
 );
 
 export async function getProviderCatalog(
   organization: string,
-  accessToken?: string,
+  accessToken: string,
 ): Promise<ProviderCatalog> {
+  if (cytarioConfig.providers.source === "portal" && !accessToken) {
+    throw new PortalUserTokenRequiredError();
+  }
   return providerCatalogCache.get(organization, accessToken);
 }
 
@@ -88,10 +113,8 @@ async function fetchPortalCatalog(
 
   const headers: Record<string, string> = {
     [PROVIDERS_LOOKUP_HEADER]: lookupSecret,
+    Authorization: `Bearer ${accessToken}`,
   };
-  if (accessToken) {
-    headers["Authorization"] = `Bearer ${accessToken}`;
-  }
 
   let response: Response;
   try {
@@ -108,6 +131,10 @@ async function fetchPortalCatalog(
 
   if (!response.ok) {
     console.error(`${label} Provider lookup returned ${response.status}`);
+    // A 401 heals on the next request, so the cache never pins it.
+    if (response.status === 401) {
+      throw new PortalLookupUnauthorizedError();
+    }
     throw new Error(
       "The connection to the admin portal is unavailable right now. Try again shortly.",
     );

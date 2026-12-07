@@ -83,6 +83,12 @@ class ServerEndpointRegistryImpl {
         `Plugin "${pluginName}" registered a session endpoint "${contribution.path}" as org-agnostic: a session always has an org to act in — declare scope "org" (the default) or use a carve-out auth mode`,
       );
     }
+    // A gate consult needs an identity; a carve-out has none.
+    if (contribution.userMgmtAction && contribution.auth !== "session") {
+      throw new Error(
+        `Plugin "${pluginName}" registered a "${contribution.auth}" endpoint "${contribution.path}" with a userMgmtAction: only a session endpoint has an identity to consult the gate with`,
+      );
+    }
     if (!contribution.loader && !contribution.action) {
       throw new TypeError(
         `Plugin "${pluginName}" registered a server endpoint "${contribution.path}" with neither a loader nor an action`,

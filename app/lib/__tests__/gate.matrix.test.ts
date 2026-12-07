@@ -8,7 +8,7 @@ import { assertApiCompatible } from "@cytario/plugin-api";
 // DOES touch the moved API must be pinned, and an old host must skip the
 // spanning form only if its parser cannot read it.
 test("the v9 host accepts a spanning plugin and rejects older majors", () => {
-  expect(HOST_API_VERSION).toBe("9.2.0");
+  expect(HOST_API_VERSION).toBe("9.3.0");
   const plugin = (apiVersion: string) => ({ name: "p", apiVersion });
 
   // Spanning: accepted (this is the whole point of the || support).
@@ -20,6 +20,7 @@ test("the v9 host accepts a spanning plugin and rejects older majors", () => {
   ).toThrow();
   // Pinned to v9: accepted.
   expect(() => assertApiCompatible(plugin("^9.0.0"), HOST_API_VERSION)).not.toThrow();
+  expect(() => assertApiCompatible(plugin("^9.3.0"), HOST_API_VERSION)).not.toThrow();
   // Pre-9 only: rejected by the v9 gate.
   expect(() => assertApiCompatible(plugin("^6.0.0"), HOST_API_VERSION)).toThrow(
     new RegExp(`host is ${HOST_API_VERSION.replace(".", "\\.")}`),

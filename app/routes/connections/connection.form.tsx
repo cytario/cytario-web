@@ -147,6 +147,17 @@ export const ConnectionForm = ({ adminScopes, initialData, defaultScope }: Conne
   }, [serverErrors, setError]);
 
   const providerConnectionId = useWatch({ control, name: "providerConnectionId" });
+
+  // When the catalog holds exactly one provider there is nothing to choose —
+  // preselect it (never overriding an edit form's own value).
+  useEffect(() => {
+    if (initialData || !catalog || providerConnectionId) return;
+    if (catalog.providerConnections.length === 1) {
+      setValue("providerConnectionId", catalog.providerConnections[0].id, {
+        shouldValidate: true,
+      });
+    }
+  }, [catalog, initialData, providerConnectionId, setValue]);
   const bucketName = useWatch({ control, name: "bucketName" });
   const prefix = useWatch({ control, name: "prefix" });
   const nameValue = useWatch({ control, name: "name" });
@@ -163,7 +174,6 @@ export const ConnectionForm = ({ adminScopes, initialData, defaultScope }: Conne
       }),
     [catalog],
   );
-
   const bucketItems: SelectItem[] = useMemo(
     () =>
       (bucketCatalog?.buckets ?? [])

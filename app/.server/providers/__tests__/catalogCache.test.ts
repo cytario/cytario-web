@@ -198,3 +198,47 @@ describe("createCatalogCache", () => {
     expect(fetchCatalog).toHaveBeenLastCalledWith("org-0", undefined);
   });
 });
+
+// A refusal tied to the caller's own token must not be pinned: the next
+// request refetches instead of replaying the cached rejection.
+describe("createCatalogCache — retryFailure", () => {
+  class Refused extends Error {}
+
+  function setupRetryable() {
+    const fetchCatalog = vi.fn();
+    const refusal = Promise.reject<FakeCatalog>(new Refused("stale token"));
+    fetchCatalog.mockImplementationOnce(() => refusal);
+    fetchCatalog.mockImplementationOnce(() => Promise.resolve({ label: "ok" }));
+    const cache = createCatalogCache<FakeCatalog>(
+      fetchCatalog,
+      (organization) => `portal:${organization}`,
+      (error) => error instanceof Refused,
+    );
+    return { cache, fetchCatalog };
+  }
+
+  test("a retryable failure refetches on the next call without waiting out the backoff", async () => {
+    const { cache, fetchCatalog } = setupRetryable();
+
+    await expect(cache.get("acme")).rejects.toBeInstanceOf(Refused);
+    await expect(cache.get("acme")).resolves.toEqual({ label: "ok" });
+
+    expect(fetchCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  test("without the exemption the failure is still memoized for the backoff window", async () => {
+    const fetchCatalog = vi.fn();
+    fetchCatalog.mockImplementationOnce(() =>
+      Promise.reject<FakeCatalog>(new Refused("stale token")),
+    );
+    const cache = createCatalogCache<FakeCatalog>(
+      fetchCatalog,
+      (organization) => `portal:${organization}`,
+    );
+
+    await expect(cache.get("acme")).rejects.toBeInstanceOf(Refused);
+    await expect(cache.get("acme")).rejects.toBeInstanceOf(Refused);
+
+    expect(fetchCatalog).toHaveBeenCalledTimes(1);
+  });
+});

@@ -9,21 +9,36 @@ const BUCKETS_LOOKUP_PATH = "/org/buckets";
 const BUCKETS_LOOKUP_HEADER = "X-Providers-Lookup-Secret";
 const BUCKETS_LOOKUP_TIMEOUT_MS = 10_000;
 
+/** The portal refused the lookup's token — retryable, never memoized. */
+export class PortalBucketLookupUnauthorizedError extends Error {
+  constructor() {
+    super("The connection to the admin portal is unavailable right now. Try again shortly.");
+    this.name = "PortalBucketLookupUnauthorizedError";
+  }
+}
+
+/** The portal lookup requires a non-empty user bearer token. */
+export class BucketCatalogTokenRequiredError extends Error {
+  constructor() {
+    super("The bucket catalog requires a user token for this lookup.");
+    this.name = "BucketCatalogTokenRequiredError";
+  }
+}
+
 // Present only in admin-portal builds (EE & SaaS); OSS builds have no portal
-// and the bucket is entered as free text — when the source is not `portal`
-// this throws. The lookup is advisory: on staleness or unavailability the
-// caller degrades to a clear error. Fail-closed fetch-through, memoized per
-// organization, with failure backoff so an outage fails fast instead of
-// round-tripping the portal per request.
-const bucketCatalogCache = createCatalogCache<BucketCatalog>(
+// and the bucket is entered as free text. The lookup is advisory: on
+// staleness or unavailability the caller degrades to a clear error.
+export const bucketCatalogCache = createCatalogCache<BucketCatalog>(
   fetchPortalBuckets,
   (organization) => `portal:${organization}`,
+  (error) => error instanceof PortalBucketLookupUnauthorizedError,
 );
 
 export async function getBucketCatalog(
   organization: string,
-  accessToken?: string,
+  accessToken: string,
 ): Promise<BucketCatalog> {
+  if (!accessToken) throw new BucketCatalogTokenRequiredError();
   return bucketCatalogCache.get(organization, accessToken);
 }
 
@@ -43,10 +58,8 @@ async function fetchPortalBuckets(
 
   const headers: Record<string, string> = {
     [BUCKETS_LOOKUP_HEADER]: lookupSecret,
+    Authorization: `Bearer ${accessToken}`,
   };
-  if (accessToken) {
-    headers["Authorization"] = `Bearer ${accessToken}`;
-  }
 
   let response: Response;
   try {
@@ -63,6 +76,10 @@ async function fetchPortalBuckets(
 
   if (!response.ok) {
     console.error(`${label} Bucket lookup returned ${response.status}`);
+    // A 401 heals on the next request, so the cache never pins it.
+    if (response.status === 401) {
+      throw new PortalBucketLookupUnauthorizedError();
+    }
     throw new Error(
       "The connection to the admin portal is unavailable right now. Try again shortly.",
     );

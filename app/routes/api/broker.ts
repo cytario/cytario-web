@@ -94,6 +94,11 @@ export async function action(args: ActionFunctionArgs): Promise<Response> {
         return jsonError(403, "This job predates batch credential recording; re-submit it.");
       }
 
+      // The ledger row pins the role ARN, region, and targets from submission
+      // time — the broker consults no catalog, connection, or gate: the gate
+      // decided at submission, and a job started while entitled runs to
+      // completion.
+
       let accessToken: string | null;
       try {
         accessToken = await resolveBatchAccessToken(entry.batchId);

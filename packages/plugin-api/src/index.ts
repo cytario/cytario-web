@@ -74,13 +74,14 @@ export type {
   StorageEntry,
   ProviderResourceEnvelope,
   ComputeRoleSession,
+  ComputeRolePurpose,
   TokenGrant,
   JobRecord,
   JobLedger,
   JobRuntimeUpdate,
   HostCapabilities,
 } from "./host";
-export { TERMINAL_STATUSES, type JobStatus } from "./host";
+export { TERMINAL_STATUSES, type JobStatus, ComputeRoleUnavailableError } from "./host";
 export type {
   StoragePicker,
   StoragePickerOptions,

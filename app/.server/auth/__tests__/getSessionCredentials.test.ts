@@ -5,7 +5,7 @@ import {
   isValidCredentials,
   sanitizeRoleSessionName,
 } from "../getSessionCredentials";
-import { exchangeOrgIdToken } from "../orgTokenExchange";
+import { exchangeOrgIdToken, exchangePortalAccessToken } from "../orgTokenExchange";
 import { buildSessionPolicy } from "../sessionPolicy";
 import type { SessionData } from "../sessionStorage";
 import { getBucketCatalog } from "~/.server/providers/bucketCatalog.server";
@@ -15,6 +15,7 @@ import type { AccessLevel, ProviderConnection } from "~/utils/providerCatalog.sc
 
 vi.mock("../orgTokenExchange", () => ({
   exchangeOrgIdToken: vi.fn(),
+  exchangePortalAccessToken: vi.fn(),
 }));
 
 vi.mock("@aws-sdk/client-sts", () => ({
@@ -188,6 +189,7 @@ describe("getAllSessionCredentials", () => {
     });
 
     vi.mocked(exchangeOrgIdToken).mockResolvedValue(NARROW_TOKEN);
+    vi.mocked(exchangePortalAccessToken).mockResolvedValue("narrow-portal-token");
 
     vi.mocked(getProviderCatalog).mockResolvedValue(catalogFor());
   });
@@ -223,6 +225,34 @@ describe("getAllSessionCredentials", () => {
 
     expect(result.credentials).toEqual({ "new-conn": mockCredentials });
     expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  test("the ids the gate named this request are honored ahead of the probe's own answer", async () => {
+    // The probe resolves each connection's facts best-effort, so it can report
+    // nothing for a connection the gate already refused. The gate's ids reach
+    // the resolver first and are never minted for.
+    const sessionData = {
+      ...mockSessionData,
+      credentials: { org1: { "gate-named": mock.credentials({ AccessKeyId: "stale" }) } },
+    };
+    const probe = vi.fn(async () => []);
+
+    const result = await getAllSessionCredentials(
+      sessionData,
+      [
+        mock.connectionConfig({ id: "gate-named", name: "gate-named" }),
+        mock.connectionConfig({ id: "browsable", name: "browsable" }),
+      ],
+      SESSION_ID,
+      "org1",
+      probe,
+      ["gate-named"],
+    );
+
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(result.credentials["gate-named"]).toBeUndefined();
+    expect(result.credentials["browsable"]).toEqual(mockCredentials);
   });
 
   test("a public connection never mints, records no error, and prunes a stale credential", async () => {
@@ -278,6 +308,70 @@ describe("getAllSessionCredentials", () => {
       accessLevel: "read-only",
       allowsSharing: false,
     });
+  });
+
+  test("a gate-locked connection never mints and prunes its cached credential", async () => {
+    const sessionData = {
+      ...mockSessionData,
+      credentials: { org1: { "locked-conn": mock.credentials({ AccessKeyId: "stale" }) } },
+    };
+
+    const result = await getAllSessionCredentials(
+      sessionData,
+      [
+        mock.connectionConfig({ id: "locked-conn", name: "locked-conn" }),
+        mock.connectionConfig({ id: "private-conn", name: "private-conn" }),
+      ],
+      SESSION_ID,
+      "org1",
+      async () => [{ id: "locked-conn" }],
+    );
+
+    // Only the browsable sibling minted.
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(result.credentials["locked-conn"]).toBeUndefined();
+    // A lock is not a broken connection: no mint error, no error dot.
+    expect(result.errors["locked-conn"]).toBeUndefined();
+    expect(result.credentials["private-conn"]).toEqual(mockCredentials);
+    expect(result.lockedConnections).toEqual([{ id: "locked-conn" }]);
+  });
+
+  test("the lock probe is asked once, with this pass's own provider facts", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(
+      mock.providerCatalog({
+        providerConnections: [
+          mock.providerConnection({ id: "pc-private", isPublic: false }),
+          mock.providerConnection({ id: "pc-public", isPublic: true }),
+        ],
+      }),
+    );
+    const probe = vi.fn(async () => []);
+
+    await getAllSessionCredentials(
+      mockSessionData,
+      [
+        mock.connectionConfig({
+          id: "conn-private",
+          name: "conn-private",
+          providerConnectionId: "pc-private",
+        }),
+        mock.connectionConfig({
+          id: "conn-public",
+          name: "conn-public",
+          providerConnectionId: "pc-public",
+          grants: [mock.connectionGrant({ accessLevel: "read-only" })],
+        }),
+      ],
+      SESSION_ID,
+      "org1",
+      probe,
+    );
+
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith([
+      { connectionId: "conn-private", isPublic: false },
+      { connectionId: "conn-public", isPublic: true },
+    ]);
   });
 
   test("a public connection's discovered region outranks the provider's default", async () => {
@@ -529,6 +623,45 @@ describe("getAllSessionCredentials", () => {
     expect(result.errors["conn-a"]).toMatch(/unavailable/i);
     expect(result.errors["conn-b"]).toMatch(/unavailable/i);
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  test("a failed portal-token exchange fails every connection closed (no catalog, no mint)", async () => {
+    vi.mocked(exchangePortalAccessToken).mockRejectedValueOnce(
+      new Error("Organization token exchange rejected: 400 Bad Request"),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // The real catalog implementation, only fetch stubbed: a regression that
+    // passed the empty token through would hit the service path, not this skip.
+    const realCatalogModule = await vi.importActual<
+      typeof import("~/.server/providers/providerCatalog.server")
+    >("~/.server/providers/providerCatalog.server");
+    vi.mocked(getProviderCatalog).mockImplementation(realCatalogModule.getProviderCatalog);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ providerConnections: [], providerRoles: [] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const result = await getAllSessionCredentials(
+        mockSessionData,
+        [mock.connectionConfig({ id: "conn-a", name: "conn-a" })],
+        SESSION_ID,
+        "org1",
+      );
+
+      // Without the narrow token the portal would skip its membership check,
+      // so no catalog call runs at all — neither the token path nor the
+      // service path.
+      expect(getProviderCatalog).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getBucketCatalog).not.toHaveBeenCalled();
+      expect(result.errors["conn-a"]).toMatch(/unavailable/i);
+      expect(mockSend).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   test("a failed catalog lookup must not crash the process when the exchange also rejects", async () => {

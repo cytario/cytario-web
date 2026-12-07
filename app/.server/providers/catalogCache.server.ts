@@ -1,11 +1,6 @@
 import { cytarioConfig } from "~/config";
 
-/**
- * Burst window: a successful catalog lookup is shared by concurrent requests
- * for this long before the next call re-reads its source. Short by design —
- * nothing user-observable may go stale, and catalog changes must become
- * visible within seconds.
- */
+/** Burst window: a successful lookup is shared this long before the next call re-reads its source — short so catalog changes show within seconds. */
 export const CATALOG_BURST_WINDOW_MS = 2_000;
 
 const CATALOG_CACHE_MAX_ENTRIES = 100;
@@ -22,15 +17,13 @@ export interface CatalogCache<T> {
 }
 
 /**
- * Fail-closed fetch-through cache for whole-org catalogs: always refetches on
- * demand, coalesces concurrent callers onto one in-flight promise, serves a
- * successful result only within the burst window, and memoizes failures for
- * `providers.catalogFailureBackoffMs` so an outage fails fast instead of
- * round-tripping the portal per request. Expired results are never reused.
+ * Fetch-through cache for whole-org catalogs: always refetches on demand, coalesces concurrent callers onto one in-flight promise, serves a success only within the burst window, and memoizes failures for `providers.catalogFailureBackoffMs`.
+ * `buildCacheKey` must already separate the auth modes, and `retryFailure` exempts a token-tied refusal from memoization — the caller can influence it.
  */
 export function createCatalogCache<T>(
   fetchCatalog: (organization: string, accessToken?: string) => Promise<T>,
   buildCacheKey: (organization: string) => string,
+  retryFailure?: (error: unknown) => boolean,
 ): CatalogCache<T> {
   const cache = new Map<string, CatalogCacheEntry<T>>();
 
@@ -41,7 +34,7 @@ export function createCatalogCache<T>(
     }
   }
 
-  async function get(organization: string, accessToken?: string): Promise<T> {
+  async function lookup(organization: string, accessToken?: string): Promise<T> {
     const cacheKey = buildCacheKey(organization);
     const now = Date.now();
 
@@ -61,10 +54,12 @@ export function createCatalogCache<T>(
         return value;
       },
       (error: unknown) => {
-        entry.failure = {
-          error,
-          expiresAt: Date.now() + cytarioConfig.providers.catalogFailureBackoffMs,
-        };
+        if (retryFailure?.(error) !== true) {
+          entry.failure = {
+            error,
+            expiresAt: Date.now() + cytarioConfig.providers.catalogFailureBackoffMs,
+          };
+        }
         entry.inflight = undefined;
         throw error;
       },
@@ -74,6 +69,10 @@ export function createCatalogCache<T>(
     evictOldestIfFull();
     cache.set(cacheKey, entry);
     return promise;
+  }
+
+  function get(organization: string, accessToken?: string): Promise<T> {
+    return lookup(organization, accessToken);
   }
 
   function clear(): void {

@@ -1,12 +1,15 @@
 import { Sha256 } from "@aws-crypto/sha256-browser";
 import { SignatureV4 } from "@smithy/signature-v4";
 
+import { toIdentity } from "./auth/getUserInfo";
 import { exchangePortalAccessToken, exchangeOrgIdToken } from "./auth/orgTokenExchange";
+import { gateRefusal } from "./gateResourceFacts.server";
 import { hostRequestStorage } from "./hostRequestContext";
 import { getProviderCatalog } from "./providers/providerCatalog.server";
 import { mapResourceEnvelope } from "./resourceEnvelope";
 import { assumeRoleWithWebIdentity, sanitizeRoleSessionName } from "./stsSession";
-import type { ComputeRoleSession, SignedFetch } from "@cytario/plugin-api";
+import { ComputeRoleUnavailableError } from "@cytario/plugin-api";
+import type { ComputeRolePurpose, ComputeRoleSession, SignedFetch } from "@cytario/plugin-api";
 import type { ComputeProvider, ComputeRole, ProviderCatalog } from "~/utils/providerCatalog.schema";
 
 function requireRequestData() {
@@ -19,12 +22,15 @@ function requireRequestData() {
   return data;
 }
 
-function resolveComputeRole(
+export function resolveComputeRole(
   catalog: ProviderCatalog,
-  providerId?: string,
+  providerId: string | undefined,
+  organization: string,
+  purpose: ComputeRolePurpose = "submit",
 ): {
   computeProvider: ComputeProvider;
   computeRole: ComputeRole;
+  backingConnection: ProviderCatalog["providerConnections"][number];
 } {
   const computeProvider = providerId
     ? catalog.computeProviders.find((p) => p.id === providerId && p.status === "connected")
@@ -36,11 +42,23 @@ function resolveComputeRole(
         : "No connected compute provider found in the provider catalog",
     );
   }
+  // A missing backing row leaves nothing to mint at all.
+  const backingConnection = catalog.providerConnections.find(
+    (c) => c.id === computeProvider.providerConnectionId,
+  );
+  if (!backingConnection) {
+    if (purpose === "reconcile") {
+      throw new ComputeRoleUnavailableError(organization);
+    }
+    throw new Error(
+      `The compute provider "${computeProvider.displayName}" is backed by a storage connection that is not connected`,
+    );
+  }
   const computeRole = catalog.computeRoles.find((r) => r.computeProviderId === computeProvider.id);
   if (!computeRole) {
     throw new Error(`No compute role found for compute provider "${computeProvider.displayName}"`);
   }
-  return { computeProvider, computeRole };
+  return { computeProvider, computeRole, backingConnection };
 }
 
 // The plugin never sees an access key or session token — the host signs
@@ -105,6 +123,7 @@ export function createBatchSignedFetch(
 export async function assumeComputeRole(
   providerId?: string,
   organizationOverride?: string,
+  purpose: ComputeRolePurpose = "submit",
 ): Promise<ComputeRoleSession> {
   const { user, authTokens, sessionId, organization: requestOrganization } = requireRequestData();
   const organization = organizationOverride ?? requestOrganization;
@@ -121,7 +140,25 @@ export async function assumeComputeRole(
     ),
     exchangeOrgIdToken(sessionId, organization, authTokens.accessToken),
   ]);
-  const { computeProvider, computeRole } = resolveComputeRole(catalog, providerId);
+  const { computeProvider, computeRole, backingConnection } = resolveComputeRole(
+    catalog,
+    providerId,
+    organization,
+    purpose,
+  );
+
+  // Only STARTING a job faces the gate's verdict, and the gate decides under
+  // the requesting user's identity — the reconciler's housekeeping mint and a
+  // job already running are not re-decided. No gate in the build (OSS): the
+  // mint proceeds.
+  if (purpose === "submit") {
+    const { user, identity } = requireRequestData();
+    const refusal = await gateRefusal(identity ?? toIdentity(user, organization), organization, {
+      connectionId: backingConnection.id,
+      isPublic: backingConnection.isPublic,
+    });
+    if (refusal) throw refusal;
+  }
 
   const credentials = await assumeRoleWithWebIdentity({
     roleArn: computeRole.roleArn,

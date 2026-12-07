@@ -37,12 +37,12 @@ export function GridItem({ node, preview, children, className }: GridItemProps) 
     focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2
   `;
 
-  return (
-    <Link
-      to={to}
-      className={twMerge(cx, className)}
-      onContextMenu={(e) => contextMenuRef.current?.(e)}
-    >
+  // A locked card is shown but not a link; its context menu survives and the
+  // status indicator carries the lock state.
+  const locked = node.isLocked === true;
+
+  const body = (
+    <>
       <div ref={previewRef} className="shrink-0 overflow-hidden bg-card aspect-4/3 rounded-t-lg ">
         {preview ?? (
           <div className="flex h-full w-full items-center justify-center">
@@ -67,6 +67,27 @@ export function GridItem({ node, preview, children, className }: GridItemProps) 
         />
         {children && <div className="flex items-center gap-2">{children}</div>}
       </div>
+    </>
+  );
+
+  if (locked) {
+    return (
+      <div
+        className={twMerge(cx, "opacity-60", className)}
+        onContextMenu={(e) => contextMenuRef.current?.(e)}
+      >
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <Link
+      to={to}
+      className={twMerge(cx, className)}
+      onContextMenu={(e) => contextMenuRef.current?.(e)}
+    >
+      {body}
     </Link>
   );
 }

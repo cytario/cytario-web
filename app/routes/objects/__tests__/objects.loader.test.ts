@@ -1,6 +1,7 @@
 import { createContext } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
+import { sessionContext } from "~/.server/auth/sessionMiddleware";
 import { type SessionData } from "~/.server/auth/sessionStorage";
 import { clientLoader } from "~/routes/objects/objects.clientLoader";
 import { loader } from "~/routes/objects/objects.loader";
@@ -25,19 +26,28 @@ vi.mock("~/utils/listObjects/listObjectsClient", () => ({
 const { authContext } = await import("~/.server/auth/authMiddleware");
 const { getConnection } = await import("~/routes/connections/connections.server");
 
-const buildContext = (providers: Record<string, unknown> = {}) => ({
-  get: vi.fn((ctx) => {
-    if (ctx === authContext) {
-      return {
-        user: mock.user(),
-        credentials: { "test-conn": mock.credentials() },
-        credentialErrors: {},
-        connectionProviders: providers,
-      };
-    }
-    return undefined;
-  }),
-});
+const buildContext = (
+  providers: Record<string, unknown> = {},
+  lockedConnections: Array<{ id: string; message?: string }> = [],
+) => {
+  const session = { set: vi.fn(), get: vi.fn(), unset: vi.fn() };
+  return {
+    get: vi.fn((ctx) => {
+      if (ctx === authContext) {
+        return {
+          user: mock.user(),
+          requestOrganization: "org1",
+          credentials: { "test-conn": mock.credentials() },
+          credentialErrors: {},
+          connectionProviders: providers,
+          lockedConnections,
+        };
+      }
+      if (ctx === sessionContext) return session;
+      return undefined;
+    }),
+  };
+};
 
 describe("objects loader (C-193)", () => {
   beforeEach(() => {
@@ -64,6 +74,31 @@ describe("objects loader (C-193)", () => {
     expect(result.isSingleFile).toBe(true);
     expect(result.nodes).toEqual([]);
     expect(result.pendingClientLoad).toBe(true);
+  });
+
+  test("a gate-locked connection redirects every navigation shape to the listing", async () => {
+    const lock = { id: "test-conn", message: "Upgrade plan to browse private data." };
+
+    for (const url of [
+      "http://localhost/connections/test-conn",
+      "http://localhost/connections/test-conn.data",
+    ]) {
+      const request = new Request(url, { headers: { accept: "text/html" } });
+      const response = await loader({
+        request,
+        params: { id: "test-conn", "*": "" },
+        context: buildContext({}, [lock]) as never,
+        pattern: "",
+        url: new URL(request.url),
+      }).catch((error: unknown) => error);
+
+      // A mid-session lock on a navigation lands on the listing with the gate's
+      // notice, not the error boundary — document loads and client-side .data
+      // reads alike.
+      expect(response, url).toBeInstanceOf(Response);
+      expect((response as Response).status).toBe(302);
+      expect((response as Response).headers.get("Location")).toBe("/org1");
+    }
   });
 
   test("server loader returns the connection's provider projection from the auth context", async () => {

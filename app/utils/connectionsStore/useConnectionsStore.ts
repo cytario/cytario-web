@@ -4,6 +4,7 @@ import { devtools } from "zustand/middleware";
 import { immer } from "zustand/middleware/immer";
 
 import type { ConnectionConfig, ConnectionGrant } from "~/.generated/client";
+import type { LockedConnection } from "~/utils/lockedConnection";
 import type { AccessLevel } from "~/utils/providerCatalog.schema";
 
 /** A connection config with its grants eager-loaded. */
@@ -60,12 +61,17 @@ export interface Connection {
 export interface ConnectionsStore {
   connections: Record<string, Connection>;
   /**
+   * Connections a plugin gate listed as visible-locked: rendered, never
+   * browsable; the gate already refused the browsable requests. Each entry
+   * carries the gate's own call-to-action copy.
+   */
+  lockedConnections: LockedConnection[];
+  /**
    * Replace the whole store in one write; prunes entries removed server-side.
-   * Connections without credentials are kept (status `"error"`, or
-   * `"connected"` for a public/credential-less one with no mint error) so a
-   * broken connection stays visible rather than silently vanishing. A prior
-   * live probe result is preserved across re-hydration to avoid a green→yellow
-   * flicker on revalidation.
+   * Connections without credentials are kept — a public connection is
+   * credential-less by design (status `"connected"`), a broken mint surfaces
+   * as `"error"` — so the row stays visible rather than silently vanishing.
+   * A prior live probe result is preserved to avoid a flicker on rehydration.
    */
   setConnections: (
     configs: ConnectionConfigWithGrants[],
@@ -75,6 +81,7 @@ export interface ConnectionsStore {
   ) => void;
   /** Patch live health for already-loaded connections. */
   setConnectionStatuses: (updates: Record<string, ConnectionStatusUpdate>) => void;
+  setLockedConnections: (lockedConnections: LockedConnection[]) => void;
 }
 
 const name = "ConnectionsStore";
@@ -85,6 +92,7 @@ export const useConnectionsStore = create<ConnectionsStore>()(
   devtools(
     immer((set) => ({
       connections: {},
+      lockedConnections: [],
 
       setConnections: (configs, credentials, errors = {}, providers = {}) => {
         set(
@@ -138,6 +146,16 @@ export const useConnectionsStore = create<ConnectionsStore>()(
           },
           false,
           "setConnectionStatuses",
+        );
+      },
+
+      setLockedConnections: (lockedConnections) => {
+        set(
+          (state) => {
+            state.lockedConnections = lockedConnections;
+          },
+          false,
+          "setLockedConnections",
         );
       },
     })),

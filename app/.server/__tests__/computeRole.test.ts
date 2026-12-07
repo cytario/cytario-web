@@ -1,4 +1,86 @@
-import { createBatchSignedFetch } from "../computeRole";
+import { createBatchSignedFetch, resolveComputeRole } from "../computeRole";
+import type { ProviderCatalog } from "~/utils/providerCatalog.schema";
+
+const computeCatalog = (): ProviderCatalog =>
+  ({
+    providerConnections: [
+      {
+        id: "pc-1",
+        name: "Prod",
+        providerType: "aws",
+        endpoint: null,
+        region: "eu-central-1",
+        status: "connected",
+        isPublic: false,
+      },
+    ],
+    providerRoles: [],
+    computeProviders: [
+      {
+        id: "cp-1",
+        providerConnectionId: "pc-1",
+        displayName: "GPU Cluster",
+        region: "eu-central-1",
+        type: "AWS_BATCH",
+        typeSpecific: {
+          jobQueueArn: "arn:aws:batch:eu-central-1:123456789012:job-queue/gpu-queue",
+          jobRoleArn: "arn:aws:iam::123456789012:role/cytario/compute/job-role",
+          executionRoleArn: "arn:aws:iam::123456789012:role/cytario/compute/exec-role",
+          imagePullSecretRef: null,
+          logGroupName: "/aws/batch/cytario-compute/cp-1",
+          defaultResources: null,
+        },
+        status: "connected",
+        allowedGroups: [],
+      },
+    ],
+    computeRoles: [
+      {
+        id: "cr-1",
+        computeProviderId: "cp-1",
+        roleArn: "arn:aws:iam::123456789012:role/cytario/compute/submit-role",
+        name: "Submitter",
+        description: null,
+        allowedScopes: [],
+      },
+    ],
+    appCatalogs: [],
+  }) as ProviderCatalog;
+
+/** The catalog minus its backing provider-connection row. */
+const catalogWithoutBackingRow = (): ProviderCatalog =>
+  ({
+    ...computeCatalog(),
+    providerConnections: [],
+  }) as ProviderCatalog;
+
+describe("resolveComputeRole", () => {
+  test("resolves the role and its backing provider connection", () => {
+    const { computeProvider, computeRole, backingConnection } = resolveComputeRole(
+      computeCatalog(),
+      undefined,
+      "org1",
+    );
+    expect(computeProvider.id).toBe("cp-1");
+    expect(computeRole.id).toBe("cr-1");
+    expect(backingConnection.id).toBe("pc-1");
+    expect(backingConnection.isPublic).toBe(false);
+  });
+
+  test("a missing backing row is a config fault, not an upgrade refusal", () => {
+    // A paying org misconfigured this way must get a plain error, never the
+    // upgrade CTA or billing copy.
+    expect(() => resolveComputeRole(catalogWithoutBackingRow(), "cp-1", "org1")).toThrow(
+      /storage connection that is not connected/,
+    );
+  });
+
+  test("a reconcile-purpose mint for a missing backing row throws the typed unavailable error", () => {
+    expect(() =>
+      resolveComputeRole(catalogWithoutBackingRow(), "cp-1", "org1", "reconcile"),
+    ).toThrow(/No compute role available to mint/);
+  });
+});
 
 const CREDENTIALS = {
   AccessKeyId: "AKIATESTCOMPUTE000001",

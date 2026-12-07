@@ -239,12 +239,24 @@ export const createAction = async ({ request, context }: ActionFunctionArgs) => 
     };
   }
 
+  // An unavailable catalog refuses the create — the provider reference and
+  // the public bucket probe below both resolve against it.
+  let providerCatalog;
+  try {
+    providerCatalog = await getProviderCatalog(requestOrganization, portalAccessToken);
+  } catch (error) {
+    return {
+      formError:
+        error instanceof Error
+          ? error.message
+          : "The connection to the admin portal is unavailable right now.",
+      status: "error" as const,
+    };
+  }
+
   // A public provider's bucket must be anonymously listable before the row is
   // written — the connection would otherwise be created unusable.
-  const providerCatalog = await getProviderCatalog(requestOrganization, portalAccessToken).catch(
-    () => undefined,
-  );
-  const providerIsPublic = providerCatalog?.providerConnections.some(
+  const providerIsPublic = providerCatalog.providerConnections.some(
     (c) => c.id === data.providerConnectionId && c.isPublic,
   );
   // Stripped for a non-public provider: the endpoint override is meaningless

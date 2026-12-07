@@ -1,5 +1,5 @@
-import { H1, RouterProvider, ToastProvider, useToast } from "@cytario/design";
-import { lazy, useEffect, useRef, useSyncExternalStore } from "react";
+import { Banner, H1, Link, RouterProvider, ToastProvider, useToast } from "@cytario/design";
+import { lazy, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   isRouteErrorResponse,
   Links,
@@ -280,20 +280,41 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Flash toast from the root loader's session notification (outside the router tree). */
-function SessionNotification({ notification }: { notification?: NotificationInput }) {
+/** Flash from the root loader's session notification; a notice with a call to action renders as a banner (the toast takes a message only). */
+export function SessionNotification({ notification }: { notification?: NotificationInput }) {
   const { toast } = useToast();
+  const action = notification?.action;
+  // The flash session is unset on read, so the same notice can be delivered
+  // again later — the timestamp keeps a later delivery from matching an
+  // earlier dismissal.
+  const notificationKey = notification
+    ? `${notification.status ?? "info"}:${notification.message}:${action?.href ?? ""}:${
+        notification.raisedAt ?? ""
+      }`
+    : "";
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
 
   useEffect(() => {
-    if (notification) {
+    if (notification && !action) {
       toast({
         variant: toToastVariant(notification.status ?? "info"),
         message: notification.message,
       });
     }
-  }, [notification, toast]);
+  }, [notification, action, toast]);
 
-  return null;
+  if (!notification || !action || dismissedKey === notificationKey) return null;
+
+  return (
+    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[min(90vw,32rem)]">
+      <Banner variant="warning" dismissible onDismiss={() => setDismissedKey(notificationKey)}>
+        {notification.message}{" "}
+        <Link href={action.href} variant="subtle">
+          {action.label}
+        </Link>
+      </Banner>
+    </div>
+  );
 }
 
 export default function App() {
@@ -305,11 +326,13 @@ export function ErrorBoundary() {
 
   let title = "Error";
   let message = "An unexpected error occurred.";
+  let resolveUrl: string | undefined;
+  let resolveLabel: string | undefined;
 
   if (isRouteErrorResponse(error)) {
     title = `${error.status} ${error.statusText}`;
     // `error.data` may be a string or a JSON object (e.g. a gate deny's
-    // `{ error }`). Extract a string — rendering an object would throw.
+    // `{ error, resolveUrl }`); rendering an object would throw.
     const data: unknown = error.data;
     if (typeof data === "string") {
       message = data;
@@ -319,6 +342,9 @@ export function ErrorBoundary() {
       typeof (data as { error?: unknown }).error === "string"
     ) {
       message = (data as { error: string }).error;
+      const candidate = data as { resolveUrl?: unknown; resolveLabel?: unknown };
+      if (typeof candidate.resolveUrl === "string") resolveUrl = candidate.resolveUrl;
+      if (typeof candidate.resolveLabel === "string") resolveLabel = candidate.resolveLabel;
     } else {
       message = "An error occurred while processing your request.";
     }
@@ -334,6 +360,11 @@ export function ErrorBoundary() {
         <div role="alert">
           <H1>{title}</H1>
           <p>{message}</p>
+          {resolveUrl && (
+            <a href={resolveUrl} className="text-primary underline mt-4 inline-block">
+              {resolveLabel ?? "Upgrade plan"}
+            </a>
+          )}
           <a href="/" className="text-primary underline mt-4 inline-block">
             Go home
           </a>

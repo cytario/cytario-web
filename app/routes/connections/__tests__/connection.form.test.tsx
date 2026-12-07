@@ -8,6 +8,8 @@ import { ConnectionForm } from "../connection.form";
 const mockSubmit = vi.fn();
 let mockActionData: unknown = undefined;
 
+const ROOT_LOADER_DATA = { portalUrl: "https://portal.example.test" };
+
 vi.mock("react-router", async () => {
   const actual = await vi.importActual("react-router");
   return {
@@ -48,6 +50,12 @@ const catalog = {
   ],
 };
 
+/** A free organization's catalog: the built-in public provider alone. */
+const publicOnlyCatalog = {
+  providerConnections: [catalog.providerConnections[1]],
+  providerRoles: [],
+};
+
 beforeEach(() => {
   mockActionData = undefined;
   mockSubmit.mockReset();
@@ -57,17 +65,33 @@ beforeEach(() => {
   );
 });
 
+function stubCatalog(c: unknown) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({ json: async () => ({ catalog: c }) }) as unknown as Response),
+  );
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const ORG_ROUTE = (component: React.ReactElement) => [
+  {
+    id: "root",
+    path: "/",
+    loader: () => ROOT_LOADER_DATA,
+    Component: () => component,
+  },
+];
+
 function renderForm(adminScopes: string[] = []) {
-  const Stub = createRoutesStub([
-    {
+  const Stub = createRoutesStub(
+    ORG_ROUTE(<ConnectionForm adminScopes={adminScopes} userId="test-user-id" />).map((r) => ({
+      ...r,
       path: "/:org",
-      Component: () => <ConnectionForm adminScopes={adminScopes} userId="test-user-id" />,
-    },
-  ]);
+    })),
+  );
   // The form renders under /:org in production; the catalog hooks read the
   // org segment for their fetch URLs.
   return render(<Stub initialEntries={["/org1"]} />);
@@ -76,7 +100,9 @@ function renderForm(adminScopes: string[] = []) {
 function renderFormAt(path: string, adminScopes: string[] = [], defaultScope?: string) {
   const Stub = createRoutesStub([
     {
+      id: "root",
       path: "/:org",
+      loader: () => ROOT_LOADER_DATA,
       Component: () => (
         <ConnectionForm
           adminScopes={adminScopes}
@@ -251,5 +277,46 @@ describe("ConnectionForm — submit target", () => {
       method: "post",
       action: "/org1?modal=add-connection",
     });
+  });
+
+  test("the sole selectable provider is preselected — the free tier's public-only catalog", async () => {
+    stubCatalog(publicOnlyCatalog);
+    renderForm();
+
+    // The single public provider lands selected without user interaction:
+    // the select's trigger already carries its value, not the placeholder.
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Provider connection/i })).toHaveTextContent(
+        "Public",
+      );
+    });
+  });
+
+  test("every catalog provider is selectable — the plan never disables one client-side", async () => {
+    stubCatalog({
+      providerConnections: [
+        catalog.providerConnections[1],
+        {
+          id: "pc-other",
+          name: "Other Private",
+          providerType: "aws",
+          endpoint: null,
+          region: "eu-central-1",
+          status: "connected",
+        },
+      ],
+      providerRoles: [],
+    });
+    renderForm();
+    const user = await openProviderSelect();
+
+    const option = screen.getByRole("option", { name: /Other Private/ });
+    expect(option).not.toHaveAttribute("aria-disabled", "true");
+    await user.click(option);
+    // Selectable: the trigger shows it — a refusal, if any, is the gate's
+    // server-side verdict, never a client-side entitlement flag.
+    expect(screen.getByRole("button", { name: /Provider connection/i })).toHaveTextContent(
+      "Other Private",
+    );
   });
 });
