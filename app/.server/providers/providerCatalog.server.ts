@@ -63,7 +63,6 @@ function withBuiltinPublicProvider(catalog: ProviderCatalog): ProviderCatalog {
         region: cytarioConfig.providers.builtinPublicProvider.region,
         status: "connected",
         isPublic: true,
-        entitled: true,
       },
     ],
   };
@@ -237,9 +236,6 @@ export interface ResolvedConnectionProviderWithGrants {
   allowsSharing: boolean;
   grants: ResolvedConnectionGrant[];
   isPublic: boolean;
-  /** False when the org's plan does not cover private providers: the connection
-   * stays listed but must never produce a credential. */
-  entitled: boolean;
 }
 
 // The portal provisions exactly one role per (connection, bucket, level), so
@@ -285,7 +281,6 @@ export function resolveConnectionProviderWithGrants(
       allowsSharing: false,
       grants,
       isPublic: true,
-      entitled: providerConnection.entitled,
     };
   }
 
@@ -314,6 +309,5 @@ export function resolveConnectionProviderWithGrants(
     allowsSharing,
     grants,
     isPublic: false,
-    entitled: providerConnection.entitled,
   };
 }

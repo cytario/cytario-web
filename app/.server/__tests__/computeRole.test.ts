@@ -8,7 +8,7 @@ vi.mock("~/config", async (importOriginal) => ({
   },
 }));
 
-const computeCatalog = (entitled: boolean): ProviderCatalog =>
+const computeCatalog = (): ProviderCatalog =>
   ({
     providerConnections: [
       {
@@ -19,7 +19,6 @@ const computeCatalog = (entitled: boolean): ProviderCatalog =>
         region: "eu-central-1",
         status: "connected",
         isPublic: false,
-        entitled,
       },
     ],
     providerRoles: [],
@@ -58,42 +57,21 @@ const computeCatalog = (entitled: boolean): ProviderCatalog =>
 /** The catalog minus its backing provider-connection row. */
 const catalogWithoutBackingRow = (): ProviderCatalog =>
   ({
-    ...computeCatalog(true),
+    ...computeCatalog(),
     providerConnections: [],
   }) as ProviderCatalog;
 
 describe("resolveComputeRole", () => {
-  test("refuses the mint when the backing provider connection is not entitled", async () => {
-    const error = await Promise.resolve()
-      .then(() => resolveComputeRole(computeCatalog(false), undefined, "org1"))
-      .catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(Response);
-    const response = error as Response;
-    expect(response.status).toBe(402);
-    const body = JSON.parse(await response.text());
-    expect(body).toEqual({
-      error: expect.stringContaining("free plan"),
-      resolveUrl: "https://admin.cytar.io/billing?org=org1",
-      resolveLabel: "Upgrade plan",
-    });
-  });
-
-  test("resolves the role when the backing provider connection is entitled", () => {
-    const { computeProvider, computeRole } = resolveComputeRole(
-      computeCatalog(true),
+  test("resolves the role and its backing provider connection", () => {
+    const { computeProvider, computeRole, backingConnection } = resolveComputeRole(
+      computeCatalog(),
       undefined,
       "org1",
     );
     expect(computeProvider.id).toBe("cp-1");
     expect(computeRole.id).toBe("cr-1");
-  });
-
-  test("refuses the mint for a named provider whose backing connection is not entitled", async () => {
-    const error = await Promise.resolve()
-      .then(() => resolveComputeRole(computeCatalog(false), "cp-1", "org1"))
-      .catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(Response);
-    expect((error as Response).status).toBe(402);
+    expect(backingConnection.id).toBe("pc-1");
+    expect(backingConnection.isPublic).toBe(false);
   });
 
   test("refuses the mint (fail closed, 402) when the backing provider row is missing", async () => {
@@ -104,9 +82,9 @@ describe("resolveComputeRole", () => {
     expect((error as Response).status).toBe(402);
   });
 
-  test("a reconcile-purpose mint resolves for a non-entitled org — housekeeping needs it", () => {
+  test("a reconcile-purpose mint resolves regardless — housekeeping needs it", () => {
     const { computeProvider, computeRole } = resolveComputeRole(
-      computeCatalog(false),
+      computeCatalog(),
       undefined,
       "org1",
       "reconcile",

@@ -50,13 +50,6 @@ export const providerConnectionSchema = z
      * predating the field stays non-public.
      */
     isPublic: z.boolean().default(false),
-    /**
-     * Whether the organization's plan entitles it to use this provider for
-     * private data. A non-entitled provider stays listed but its connections
-     * never mint a credential. Defaults to true so a catalog payload predating
-     * the field stays entitled.
-     */
-    entitled: z.boolean().default(true),
   })
   .superRefine((connection, ctx) => {
     // A rustfs connection without an endpoint would silently mint against

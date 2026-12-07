@@ -2,7 +2,6 @@ import { ActionFunctionArgs } from "react-router";
 
 import { authContext, authMiddleware } from "~/.server/auth/authMiddleware";
 import { pickGrantForUser } from "~/.server/auth/getSessionCredentials";
-import { entitlementRefusal } from "~/.server/connections/connectionEntitlement.server";
 import { getBucketCatalogForService } from "~/.server/providers/bucketCatalog.server";
 import {
   getProviderCatalogForService,
@@ -63,11 +62,6 @@ export const loader = async ({ params, context }: ActionFunctionArgs) => {
       return new Response("You are not a member of any group granted access to this connection.", {
         status: 403,
       });
-    }
-    // The profile embeds the role ARN and STS endpoint, so a non-entitled
-    // provider is refused here even without a gate in this build.
-    if (!resolved.isPublic && resolved.entitled === false) {
-      return entitlementRefusal(connectionConfig.organization);
     }
     resolvedConnectionProvider = {
       region: resolved.region,

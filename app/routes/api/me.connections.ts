@@ -29,7 +29,7 @@ interface MeConnection {
   /** Null on a locked row: assuming the role is exactly the access the lock withholds. */
   roleArn: string | null;
   accessLevel: string | null;
-  /** Listed without browsing: a gate locked it, or its provider is not entitled. */
+  /** Listed without browsing: a gate locked it. */
   locked: boolean;
 }
 /**
@@ -102,8 +102,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         const orgRows = await Promise.all(
           resolved.map(async ({ connection, provider }): Promise<MeConnection | null> => {
             if (!provider) return null;
-            const locked =
-              lockedIds.has(connection.id) || (!provider.isPublic && provider.entitled === false);
+            const locked = lockedIds.has(connection.id);
             const grant = pickGrantForUser(provider, profile, organization);
 
             const bucketRow = bucketCatalog?.buckets.find(

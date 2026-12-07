@@ -7,7 +7,6 @@ import { authContext } from "~/.server/auth/authMiddleware";
 import { exchangePortalAccessToken, exchangeOrgIdToken } from "~/.server/auth/orgTokenExchange";
 import { sessionContext } from "~/.server/auth/sessionMiddleware";
 import { sessionStorage } from "~/.server/auth/sessionStorage";
-import { assertProviderEntitled } from "~/.server/connections/connectionEntitlement.server";
 import {
   createConnectionRecord,
   validateConnectionAgainstCatalogs,
@@ -240,9 +239,8 @@ export const createAction = async ({ request, context }: ActionFunctionArgs) => 
     };
   }
 
-  // A plan that does not cover the provider refuses here, under the same body
-  // a gate's deny serializes. An unavailable catalog refuses too — skipping
-  // the check would hand a free org the write the plan refuses.
+  // An unavailable catalog refuses the create — the provider reference and
+  // the public bucket probe below both resolve against it.
   let providerCatalog;
   try {
     providerCatalog = await getProviderCatalog(requestOrganization, portalAccessToken);
@@ -255,7 +253,6 @@ export const createAction = async ({ request, context }: ActionFunctionArgs) => 
       status: "error" as const,
     };
   }
-  assertProviderEntitled(providerCatalog, data.providerConnectionId, requestOrganization);
 
   // A public provider's bucket must be anonymously listable before the row is
   // written — the connection would otherwise be created unusable.

@@ -14,14 +14,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import type { KeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
-import {
-  useActionData,
-  useLocation,
-  useNavigation,
-  useRouteLoaderData,
-  useParams,
-  useSubmit,
-} from "react-router";
+import { useActionData, useLocation, useNavigation, useSubmit } from "react-router";
 
 import {
   type ConnectBucketFormData,
@@ -34,9 +27,7 @@ import { useBucketCatalog } from "./useBucketCatalog";
 import { useProviderCatalog } from "./useProviderCatalog";
 import { ScopePill } from "~/components/Pills/ScopePill";
 import { useOrgPath } from "~/hooks/useOrgPath";
-import { RootLoaderResponse } from "~/root";
 import { type AccessLevel } from "~/utils/providerCatalog.schema";
-import { UPGRADE_LABEL, UPGRADE_NOTE, upgradeUrlFor } from "~/utils/upgrade";
 
 const STEP_LABELS = ["Storage", "Visibility", "Confirm"];
 const LAST_STEP = STEP_LABELS.length - 1;
@@ -95,8 +86,6 @@ export const ConnectionForm = ({ adminScopes, initialData, defaultScope }: Conne
   const submit = useSubmit();
   const location = useLocation();
   const connectionsPath = useOrgPath()("/");
-  const org = useParams().org;
-  const { portalUrl } = useRouteLoaderData<RootLoaderResponse>("root") ?? {};
   const actionData = useActionData<{
     errors?: Record<string, string[]>;
     formError?: string;
@@ -159,15 +148,12 @@ export const ConnectionForm = ({ adminScopes, initialData, defaultScope }: Conne
 
   const providerConnectionId = useWatch({ control, name: "providerConnectionId" });
 
-  // When exactly one provider is selectable there is nothing to choose —
+  // When the catalog holds exactly one provider there is nothing to choose —
   // preselect it (never overriding an edit form's own value).
   useEffect(() => {
     if (initialData || !catalog || providerConnectionId) return;
-    const selectable = catalog.providerConnections.filter(
-      (c) => !(c.entitled === false && !c.isPublic),
-    );
-    if (selectable.length === 1) {
-      setValue("providerConnectionId", selectable[0].id, {
+    if (catalog.providerConnections.length === 1) {
+      setValue("providerConnectionId", catalog.providerConnections[0].id, {
         shouldValidate: true,
       });
     }
@@ -188,21 +174,6 @@ export const ConnectionForm = ({ adminScopes, initialData, defaultScope }: Conne
       }),
     [catalog],
   );
-  const lockedProviderIds = useMemo(
-    () =>
-      new Set(
-        (catalog?.providerConnections ?? [])
-          .filter((c) => c.entitled === false && !c.isPublic)
-          .map((c) => c.id),
-      ),
-    [catalog],
-  );
-  const hasLockedProviders = lockedProviderIds.size > 0;
-  const upgradeUrl = useMemo(
-    () => (org ? upgradeUrlFor(org, portalUrl) : undefined),
-    [org, portalUrl],
-  );
-
   const bucketItems: SelectItem[] = useMemo(
     () =>
       (bucketCatalog?.buckets ?? [])
@@ -353,17 +324,6 @@ export const ConnectionForm = ({ adminScopes, initialData, defaultScope }: Conne
           </Banner>
         )}
 
-        {hasLockedProviders && (
-          <Banner variant="warning" title={UPGRADE_NOTE}>
-            Locked providers are listed below but cannot be selected.{" "}
-            {upgradeUrl && (
-              <a href={upgradeUrl} className="underline" target="_blank" rel="noreferrer">
-                {UPGRADE_LABEL}
-              </a>
-            )}
-          </Banner>
-        )}
-
         {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
         <form
           className="flex flex-col gap-(--spacing-6)"
@@ -380,7 +340,6 @@ export const ConnectionForm = ({ adminScopes, initialData, defaultScope }: Conne
                     label="Provider connection"
                     description="The cloud storage account to connect through."
                     items={connectionItems}
-                    disabledKeys={lockedProviderIds}
                     isDisabled={catalogLoading || connectionItems.length === 0}
                     selectedKey={field.value || null}
                     onSelectionChange={(key) => {

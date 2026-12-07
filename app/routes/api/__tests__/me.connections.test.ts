@@ -201,18 +201,22 @@ describe("me.connections loader — SRS-CY-419101/419102", () => {
     expect(body.connections[0]?.locked).toBe(true);
   });
 
-  test("a non-entitled provider locks its row even with no gate loaded", async () => {
-    // The catalog is the data plane's own entitlement source: a private
-    // provider lists, never mints, whether or not a gate exists here.
+  test("a gate-locked provider locks its row even when no gate is loaded elsewhere", async () => {
+    // The seam is the entitlement source: the gates' lock verdict locks the
+    // row here, and no gates in the build (OSS) leave it unlocked.
     vi.mocked(verifyCliToken).mockResolvedValue(cliToken() as never);
     vi.mocked(listConnections).mockResolvedValue([sharedConnection()]);
     vi.mocked(getProviderCatalog).mockResolvedValue(
       mock.providerCatalog({
-        providerConnections: [mock.providerConnection({ id: "pc-mock", entitled: false })],
         providerRoles: [mock.providerRole({ accessLevel: "admin", bucketIds: ["bucket-mock-id"] })],
       }),
     );
     vi.mocked(getBucketCatalog).mockResolvedValue(mock.bucketCatalog());
+    hasGatesMock.mockReturnValue(true);
+    runGatesMock.mockResolvedValue({
+      kind: "lock",
+      connectionIds: ["conn-uuid-1"],
+    });
 
     const response = (await loader(buildArgs("token"))) as Response;
     const body = (await response.json()) as {

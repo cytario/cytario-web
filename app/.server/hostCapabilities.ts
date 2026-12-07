@@ -1,3 +1,4 @@
+import { toIdentity } from "./auth/getUserInfo";
 import {
   collectCredentialsIfBatchEmpty,
   generateJobSessionToken,
@@ -8,8 +9,8 @@ import { exchangePortalAccessToken } from "./auth/orgTokenExchange";
 import { revokeGrant as revokeGrantImpl } from "./auth/revokeGrant";
 import { catalogFetch as connectionFetchImpl } from "./catalogFetch";
 import { assumeComputeRole as assumeComputeRoleImpl } from "./computeRole";
-import { entitlementRefusal } from "./connections/connectionEntitlement.server";
 import { prisma } from "./db/prisma";
+import { gateRefusal } from "./gateResourceFacts.server";
 import { hostRequestStorage } from "./hostRequestContext";
 import { createObjectStore } from "./objectStore";
 import type {
@@ -186,7 +187,7 @@ class HostCapabilitiesImpl implements HostCapabilities {
 // pre-filter on read.
 class JobLedgerImpl implements JobLedger {
   async record(job: JobRecord): Promise<{ id: string }> {
-    const { user, authTokens, sessionId, organization } = requireRequestData();
+    const { user, authTokens, sessionId, organization, identity } = requireRequestData();
     if (!organization) {
       throw new Error("Active organization missing from session");
     }
@@ -215,10 +216,14 @@ class JobLedgerImpl implements JobLedger {
       );
     }
     // The ledger row pins the role ARN the broker mints with hours later, so a
-    // provider the plan does not cover must be refused at submission.
-    if (!provider.isPublic && provider.entitled === false) {
-      throw entitlementRefusal(organization);
-    }
+    // connection the gate locks must be refused at submission — under the
+    // submitting user's identity, the only one the verdict can speak for. No
+    // gate in the build (OSS): recording proceeds.
+    const refusal = await gateRefusal(identity ?? toIdentity(user, organization), organization, {
+      connectionId: job.connectionId,
+      isPublic: provider.isPublic,
+    });
+    if (refusal) throw refusal;
     const grant = pickGrantForUser(provider, user, organization);
     if (!grant) {
       throw new Error(`No grant the submitting user can see for connection ${job.connectionId}`);

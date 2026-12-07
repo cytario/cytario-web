@@ -310,48 +310,6 @@ describe("getAllSessionCredentials", () => {
     });
   });
 
-  test("a provider the plan does not entitle never mints and prunes its cached credential", async () => {
-    vi.mocked(getProviderCatalog).mockResolvedValue(
-      mock.providerCatalog({
-        providerConnections: [
-          mock.providerConnection({ id: "pc-mock", entitled: false }),
-          mock.providerConnection({ id: "pc-paid" }),
-        ],
-        providerRoles: [
-          mock.providerRole({ providerConnectionId: "pc-mock", accessLevel: "read-write" }),
-          mock.providerRole({ providerConnectionId: "pc-paid", accessLevel: "read-write" }),
-        ],
-      }),
-    );
-    const sessionData = {
-      ...mockSessionData,
-      credentials: { org1: { "free-conn": mock.credentials({ AccessKeyId: "stale" }) } },
-    };
-
-    const result = await getAllSessionCredentials(
-      sessionData,
-      [
-        mock.connectionConfig({ id: "free-conn", name: "free-conn" }),
-        mock.connectionConfig({
-          id: "paid-conn",
-          name: "paid-conn",
-          providerConnectionId: "pc-paid",
-        }),
-      ],
-      SESSION_ID,
-      "org1",
-    );
-
-    // Only the entitled sibling minted, and the stale credential the free
-    // provider held is gone rather than left to outlive the downgrade.
-    expect(mockSend).toHaveBeenCalledTimes(1);
-    expect(result.credentials["free-conn"]).toBeUndefined();
-    // Not a broken connection: no mint error, no error dot.
-    expect(result.errors["free-conn"]).toBeUndefined();
-    expect(result.credentials["paid-conn"]).toEqual(mockCredentials);
-    expect(result.providers["free-conn"]).toMatchObject({ entitled: false });
-  });
-
   test("a gate-locked connection never mints and prunes its cached credential", async () => {
     const sessionData = {
       ...mockSessionData,

@@ -145,7 +145,6 @@ const PORTAL_CATALOG = {
       region: "eu-central-1",
       status: "connected",
       isPublic: false,
-      entitled: true,
     },
     {
       id: "pc-locked",
@@ -155,7 +154,6 @@ const PORTAL_CATALOG = {
       region: "eu-central-1",
       status: "connected",
       isPublic: false,
-      entitled: false,
     },
   ],
   providerRoles: [],
@@ -390,23 +388,6 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
     expect(stsSendMock.mock.calls[0]?.[0].input.RoleSessionName).toContain("submitting-user-42");
   });
 
-  test("refuses a job whose provider the org's plan has since stopped covering", async () => {
-    prismaConnectionFindFirstMock.mockResolvedValue({
-      id: "c1",
-      organization: "testcorp",
-      providerConnectionId: "pc-locked",
-      bucketName: "data-bucket",
-      grants: [],
-    });
-
-    const response = (await action(args(buildRequest({ token: PRESENTED_TOKEN })))) as Response;
-
-    expect(response.status).toBe(402);
-    const body = (await response.json()) as { error: string };
-    expect(body.error).toMatch(/free plan/);
-    expect(stsSendMock).not.toHaveBeenCalled();
-  });
-
   test("the entitlement lookup authenticates to the portal as a service, not with a bearer", async () => {
     prismaConnectionFindFirstMock.mockResolvedValue({
       id: "c1",
@@ -425,7 +406,7 @@ describe("POST /api/broker (SRS-CY-416102, SRS-CY-416110, SDS-CY-080400)", () =>
     expect(init.headers["Authorization"]).toBeUndefined();
   });
 
-  test("mints for an entitled provider whose connection row still resolves", async () => {
+  test("mints for a provider whose connection row still resolves — the broker re-checks nothing", async () => {
     prismaConnectionFindFirstMock.mockResolvedValue({
       id: "c1",
       organization: "testcorp",

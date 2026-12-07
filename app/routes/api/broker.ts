@@ -10,7 +10,6 @@ import {
   parseS3Uri,
   type S3Target,
 } from "~/.server/auth/sessionPolicy";
-import { entitlementRefusal } from "~/.server/connections/connectionEntitlement.server";
 import { prisma } from "~/.server/db/prisma";
 import { withHostRequestContext } from "~/.server/hostRequestContext";
 import { jsonError } from "~/.server/httpResponse";
@@ -100,8 +99,10 @@ export async function action(args: ActionFunctionArgs): Promise<Response> {
         return jsonError(403, "This job predates batch credential recording; re-submit it.");
       }
 
-      // The row pins the role ARN from submission time, so a provider the
-      // org's plan has since stopped covering must be re-refused here.
+      // The row pins the role ARN from submission time. A job started while
+      // entitled runs to completion: the broker re-checks nothing here — the
+      // gate decided at submission, and re-deciding would strand a running
+      // container mid-job.
       const connection = await prisma.connectionConfig.findFirst({
         where: { id: entry.connectionId, organization: entry.organization },
         include: { grants: true },
@@ -116,12 +117,6 @@ export async function action(args: ActionFunctionArgs): Promise<Response> {
             `503: provider connection ${entry.connectionId} no longer resolves for job ${entry.jobId}`,
           );
           return jsonError(503, "The job's storage connection is temporarily unavailable.");
-        }
-        if (!provider.isPublic && provider.entitled === false) {
-          console.warn(
-            `402: provider ${entry.connectionId} is not entitled for job ${entry.jobId}`,
-          );
-          return entitlementRefusal(entry.organization);
         }
       }
 

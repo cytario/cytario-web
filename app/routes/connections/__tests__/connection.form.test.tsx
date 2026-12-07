@@ -292,18 +292,17 @@ describe("ConnectionForm — submit target", () => {
     });
   });
 
-  test("a non-entitled private provider renders disabled with the upgrade CTA", async () => {
+  test("every catalog provider is selectable — the plan never disables one client-side", async () => {
     stubCatalog({
       providerConnections: [
         catalog.providerConnections[1],
         {
-          id: "pc-locked",
-          name: "Locked Private",
+          id: "pc-other",
+          name: "Other Private",
           providerType: "aws",
           endpoint: null,
           region: "eu-central-1",
           status: "connected",
-          entitled: false,
         },
       ],
       providerRoles: [],
@@ -311,16 +310,13 @@ describe("ConnectionForm — submit target", () => {
     renderForm();
     const user = await openProviderSelect();
 
-    const lockedOption = screen.getByRole("option", { name: /Locked Private/ });
-    expect(lockedOption).toHaveAttribute("aria-disabled", "true");
-    await user.click(lockedOption);
-    // A disabled option is never selected — the trigger never shows it.
-    expect(screen.getByRole("button", { name: /Provider connection/i })).not.toHaveTextContent(
-      "Locked Private",
-    );
-    expect(screen.getByRole("link", { name: "Upgrade plan" })).toHaveAttribute(
-      "href",
-      "https://portal.example.test/billing?org=org1",
+    const option = screen.getByRole("option", { name: /Other Private/ });
+    expect(option).not.toHaveAttribute("aria-disabled", "true");
+    await user.click(option);
+    // Selectable: the trigger shows it — a refusal, if any, is the gate's
+    // server-side verdict, never a client-side entitlement flag.
+    expect(screen.getByRole("button", { name: /Provider connection/i })).toHaveTextContent(
+      "Other Private",
     );
   });
 });

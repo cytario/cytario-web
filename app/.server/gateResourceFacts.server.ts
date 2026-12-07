@@ -4,7 +4,7 @@ import type { AuthTokens } from "./auth/sessionStorage";
 import { createLabel } from "./logging";
 import { hasGates, runGates } from "./pluginGates";
 import { findProviderConnection, getProviderCatalog } from "./providers/providerCatalog.server";
-import type { GateRequest } from "@cytario/plugin-api";
+import type { GateRequest, Identity } from "@cytario/plugin-api";
 import { cytarioConfig } from "~/config";
 import { getConnection } from "~/routes/connections/connections.server";
 import type { ConnectionGateFacts, LockedConnection } from "~/utils/lockedConnection";
@@ -184,4 +184,48 @@ export async function lockedConnections(
   );
 
   return verdicts.filter((verdict): verdict is LockedConnection => verdict !== undefined);
+}
+
+/** The refusal a locked or denied connection throws: the gate's own copy and
+ * call to action, serialized the same way a request-level denial is. */
+export async function gateRefusal(
+  identity: Identity,
+  organization: string,
+  facts: ConnectionGateFacts,
+): Promise<Response | undefined> {
+  if (!hasGates()) return undefined;
+
+  const outcome = await runGates({
+    url: orgPath(organization, `/${facts.connectionId}`),
+    method: "GET",
+    identity,
+    resource: {
+      connectionId: facts.connectionId,
+      ...(facts.isPublic === undefined ? {} : { isPublic: facts.isPublic }),
+    },
+  });
+  if (outcome.kind !== "lock" && outcome.kind !== "deny") return undefined;
+
+  const refusal = new Response(
+    JSON.stringify({
+      error: outcome.message ?? "This connection is not available on your plan.",
+      ...("resolveUrl" in outcome && outcome.resolveUrl ? { resolveUrl: outcome.resolveUrl } : {}),
+      ...("resolveLabel" in outcome && outcome.resolveLabel
+        ? { resolveLabel: outcome.resolveLabel }
+        : {}),
+    }),
+    { status: 402, headers: { "Content-Type": "application/json" } },
+  );
+  return refusal;
+}
+
+/** Whether the gates lock this connection for this identity. No gates in the
+ * build (OSS): never locked — the entitlement question belongs to a plugin, and
+ * the host core carries no billing policy of its own. */
+export async function isConnectionLocked(
+  identity: Identity,
+  organization: string,
+  facts: ConnectionGateFacts,
+): Promise<boolean> {
+  return (await gateRefusal(identity, organization, facts)) !== undefined;
 }

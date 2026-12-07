@@ -161,9 +161,6 @@ export interface ClientConnectionProvider {
   accessLevel: AccessLevel;
   /** True when the connection's provider is credential-less and read-only. */
   isPublic: boolean;
-  /** False when the org's plan does not cover this provider's private data: the
-   * row is listed, never metered. Always true for a public provider. */
-  entitled: boolean;
 }
 
 export interface SessionCredentialsResult {
@@ -294,7 +291,6 @@ export const getAllSessionCredentials = async (
           allowsSharing: connectionProvider.allowsSharing,
           accessLevel: grant?.accessLevel ?? "read-only",
           isPublic: connectionProvider.isPublic,
-          entitled: connectionProvider.entitled,
         };
       }
     }
@@ -317,12 +313,12 @@ export const getAllSessionCredentials = async (
     ...preLockedConnectionIds,
     ...lockedConnections.map((locked) => locked.id),
   ]);
-  // The one place the three non-minting states (gate-locked, public,
-  // non-entitled) meet, so no mint path can honor one and forget another.
+  // The one place the two non-minting states (gate-locked, public) meet, so no
+  // mint path can honor one and forget the other.
   const neverMints = (connectionId: string): boolean => {
     if (lockedIds.has(connectionId)) return true;
     const connectionProvider = providers[connectionId];
-    return connectionProvider?.isPublic === true || connectionProvider?.entitled === false;
+    return connectionProvider?.isPublic === true;
   };
   const nonMintingConnectionIds = new Set(
     connectionConfigs

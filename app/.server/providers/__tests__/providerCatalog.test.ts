@@ -492,7 +492,6 @@ describe("getProviderCatalog — built-in public provider", () => {
       region: "us-east-1",
       status: "connected",
       isPublic: true,
-      entitled: true,
     });
   });
 
@@ -852,29 +851,10 @@ describe("catalog payload defaults", () => {
     expect(PARSED_CATALOG.providerConnections[0].isPublic).toBe(false);
   });
 
-  test("defaults entitled to true when the catalog payload predates the field", () => {
-    expect(PARSED_CATALOG.providerConnections[0].entitled).toBe(true);
-  });
-
-  test("a non-entitled provider parses and reaches the resolver", () => {
-    const freeCatalog = providerCatalogSchema.parse({
-      ...CATALOG,
-      providerConnections: [{ ...CATALOG.providerConnections[0], entitled: false }],
-    });
-    expect(freeCatalog.providerConnections[0].entitled).toBe(false);
-    expect(
-      resolveConnectionProviderWithGrants(freeCatalog, {
-        providerConnectionId: "pc-1",
-        bucketName: "my-bucket",
-        grants: [{ scope: "lab/team-a", accessLevel: "read-only" }],
-      })?.entitled,
-    ).toBe(false);
-  });
-
-  test("a public connection is entitled regardless of the flag — it mints nothing either way", () => {
+  test("a public connection resolves public regardless of anything else — it mints nothing either way", () => {
     const publicCatalog = providerCatalogSchema.parse({
       ...CATALOG,
-      providerConnections: [{ ...CATALOG.providerConnections[0], isPublic: true, entitled: false }],
+      providerConnections: [{ ...CATALOG.providerConnections[0], isPublic: true }],
       providerRoles: [],
     });
     expect(

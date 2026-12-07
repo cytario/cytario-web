@@ -186,11 +186,11 @@ export interface ProviderResourceEnvelope {
 }
 
 /**
- * Why the caller mints the compute role. A submit mint faces the
- * entitlement refusal (402); a reconcile mint is housekeeping — settling
- * and revoking work the org already owns — so it mints for a non-entitled
- * org too and throws {@link ComputeRoleUnavailableError} when the backing
- * connection row is gone.
+ * Why the caller mints the compute role. A submit mint asks the gates first
+ * and faces their refusal (402) when they lock the backing connection; a
+ * reconcile mint is housekeeping — settling and revoking work the org already
+ * owns — so it bypasses the gates and throws {@link ComputeRoleUnavailableError}
+ * when the backing connection row is gone.
  */
 export type ComputeRolePurpose = "submit" | "reconcile";
 
@@ -497,10 +497,10 @@ export interface HostCapabilities {
    *   whose context carries the token's org claim). When provided, the host
    *   mints for that organization — used by the cross-org reconciler, which
    *   groups ledger rows by organization and mints per org.
-   * @param purpose - defaults to `"submit"`, which faces the entitlement
-   *   refusal (402 Response). A `"reconcile"` mint is housekeeping: it mints
-   *   for a non-entitled org too, and throws `ComputeRoleUnavailableError`
-   *   when the backing connection row is gone.
+   * @param purpose - defaults to `"submit"`, which asks the gates first and
+   *   faces their refusal (402 Response) when they lock the backing connection.
+   *   A `"reconcile"` mint is housekeeping: it bypasses the gates and throws
+   *   `ComputeRoleUnavailableError` when the backing connection row is gone.
    */
   assumeComputeRole(
     providerId?: string,

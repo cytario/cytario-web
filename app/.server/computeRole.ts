@@ -1,7 +1,9 @@
 import { Sha256 } from "@aws-crypto/sha256-browser";
 import { SignatureV4 } from "@smithy/signature-v4";
 
+import { toIdentity } from "./auth/getUserInfo";
 import { exchangePortalAccessToken, exchangeOrgIdToken } from "./auth/orgTokenExchange";
+import { gateRefusal } from "./gateResourceFacts.server";
 import { hostRequestStorage } from "./hostRequestContext";
 import { getProviderCatalog } from "./providers/providerCatalog.server";
 import { mapResourceEnvelope } from "./resourceEnvelope";
@@ -42,6 +44,7 @@ export function resolveComputeRole(
 ): {
   computeProvider: ComputeProvider;
   computeRole: ComputeRole;
+  backingConnection: ProviderCatalog["providerConnections"][number];
 } {
   const computeProvider = providerId
     ? catalog.computeProviders.find((p) => p.id === providerId && p.status === "connected")
@@ -53,9 +56,7 @@ export function resolveComputeRole(
         : "No connected compute provider found in the provider catalog",
     );
   }
-  // A submit mint under a connection the plan withdrew must face the upgrade
-  // refusal; housekeeping still needs a mint under a non-entitled row, but a
-  // missing backing row leaves nothing to mint at all.
+  // A missing backing row leaves nothing to mint at all.
   const backingConnection = catalog.providerConnections.find(
     (c) => c.id === computeProvider.providerConnectionId,
   );
@@ -65,14 +66,11 @@ export function resolveComputeRole(
     }
     throw computeEntitlementRefusal(organization);
   }
-  if (backingConnection.entitled === false && purpose === "submit") {
-    throw computeEntitlementRefusal(organization);
-  }
   const computeRole = catalog.computeRoles.find((r) => r.computeProviderId === computeProvider.id);
   if (!computeRole) {
     throw new Error(`No compute role found for compute provider "${computeProvider.displayName}"`);
   }
-  return { computeProvider, computeRole };
+  return { computeProvider, computeRole, backingConnection };
 }
 
 // The plugin never sees an access key or session token — the host signs
@@ -154,12 +152,25 @@ export async function assumeComputeRole(
     ),
     exchangeOrgIdToken(sessionId, organization, authTokens.accessToken),
   ]);
-  const { computeProvider, computeRole } = resolveComputeRole(
+  const { computeProvider, computeRole, backingConnection } = resolveComputeRole(
     catalog,
     providerId,
     organization,
     purpose,
   );
+
+  // Only STARTING a job faces the gate's verdict, and the gate decides under
+  // the requesting user's identity — the reconciler's housekeeping mint and a
+  // job already running are not re-decided. No gate in the build (OSS): the
+  // mint proceeds, same as the catalog's default-entitled did.
+  if (purpose === "submit") {
+    const { user, identity } = requireRequestData();
+    const refusal = await gateRefusal(identity ?? toIdentity(user, organization), organization, {
+      connectionId: backingConnection.id,
+      isPublic: backingConnection.isPublic,
+    });
+    if (refusal) throw refusal;
+  }
 
   const credentials = await assumeRoleWithWebIdentity({
     roleArn: computeRole.roleArn,

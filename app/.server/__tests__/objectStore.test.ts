@@ -6,6 +6,13 @@ import { getProviderCatalog } from "~/.server/providers/providerCatalog.server";
 import { listConnections } from "~/routes/connections/connections.server";
 import mock from "~/utils/__tests__/__mocks__";
 
+const runGatesMock = vi.hoisted(() => vi.fn());
+const hasGatesMock = vi.hoisted(() => vi.fn());
+vi.mock("~/.server/pluginGates", () => ({
+  runGates: runGatesMock,
+  hasGates: hasGatesMock,
+}));
+
 vi.mock("~/.server/auth/orgTokenExchange", async () =>
   (await import("~/utils/__tests__/orgTokenExchangeMock")).orgTokenExchangeMocks(),
 );
@@ -73,12 +80,10 @@ const requestData: HostRequestData = {
 
 const connection = mock.connectionConfig({ id: "conn-1" });
 
-const catalogWith = (entitled: boolean, isPublic = false) => {
+const catalogWith = (isPublic = false) => {
   const providerConnectionId = connection.providerConnectionId;
   return mock.providerCatalog({
-    providerConnections: [
-      mock.providerConnection({ id: providerConnectionId, entitled, isPublic }),
-    ],
+    providerConnections: [mock.providerConnection({ id: providerConnectionId, isPublic })],
     providerRoles: [
       mock.providerRole({
         providerConnectionId,
@@ -89,17 +94,24 @@ const catalogWith = (entitled: boolean, isPublic = false) => {
   });
 };
 
-describe("objectStore — plan entitlement on the mint path", () => {
+describe("objectStore — the gate's verdict on the mint path", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(listConnections).mockResolvedValue([connection]);
     stsSendMock.mockResolvedValue({
       Credentials: { AccessKeyId: "key", SecretAccessKey: "secret", SessionToken: "token" },
     });
+    hasGatesMock.mockReturnValue(true);
+    runGatesMock.mockResolvedValue({ kind: "continue" });
   });
 
-  test("refuses a read from a provider the plan does not entitle", async () => {
-    vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith(false));
+  test("refuses a read from a connection the gate locks", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith());
+    runGatesMock.mockResolvedValue({
+      kind: "lock",
+      connectionIds: ["conn-1"],
+      message: "Upgrade plan to browse private data.",
+    });
 
     await withHostRequestContext(requestData, async () => {
       await expect(createObjectStore().get("conn-1", "file.txt")).rejects.toMatchObject({
@@ -109,8 +121,12 @@ describe("objectStore — plan entitlement on the mint path", () => {
     expect(stsSendMock).not.toHaveBeenCalled();
   });
 
-  test("refuses a write and a delete on a non-entitled provider", async () => {
-    vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith(false));
+  test("refuses a write and a delete on a gate-locked connection", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith());
+    runGatesMock.mockResolvedValue({
+      kind: "lock",
+      connectionIds: ["conn-1"],
+    });
     const store = createObjectStore();
 
     await withHostRequestContext(requestData, async () => {
@@ -120,8 +136,15 @@ describe("objectStore — plan entitlement on the mint path", () => {
     expect(stsSendMock).not.toHaveBeenCalled();
   });
 
-  test("the refusal carries the upgrade link scoped to the org", async () => {
-    vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith(false));
+  test("the refusal carries the gate's copy and upgrade link scoped to the org", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith());
+    runGatesMock.mockResolvedValue({
+      kind: "lock",
+      connectionIds: ["conn-1"],
+      message: "Upgrade plan to browse private data.",
+      resolveUrl: "https://admin.cytar.io/billing?org=org1",
+      resolveLabel: "Upgrade plan",
+    });
 
     await withHostRequestContext(requestData, async () => {
       const refusal = await createObjectStore()
@@ -129,15 +152,25 @@ describe("objectStore — plan entitlement on the mint path", () => {
         .catch((error: unknown) => error as Response);
 
       expect(await (refusal as Response).json()).toEqual({
-        error: expect.stringContaining("free plan"),
-        resolveUrl: expect.stringContaining("/billing?org=org1"),
+        error: "Upgrade plan to browse private data.",
+        resolveUrl: "https://admin.cytar.io/billing?org=org1",
         resolveLabel: "Upgrade plan",
       });
     });
   });
 
-  test("an entitled provider mints as before", async () => {
-    vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith(true));
+  test("no gate in the build (OSS) mints as before", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith());
+    hasGatesMock.mockReturnValue(false);
+
+    await withHostRequestContext(requestData, async () => {
+      await createObjectStore().get("conn-1", "file.txt");
+    });
+    expect(stsSendMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("a gate that continues mints as before", async () => {
+    vi.mocked(getProviderCatalog).mockResolvedValue(catalogWith());
 
     await withHostRequestContext(requestData, async () => {
       await createObjectStore().get("conn-1", "file.txt");
