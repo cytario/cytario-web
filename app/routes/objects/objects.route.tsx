@@ -1,6 +1,11 @@
 import { useToast } from "@cytario/design";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
-import { type MetaFunction, type ShouldRevalidateFunction, useLoaderData } from "react-router";
+import {
+  type MetaFunction,
+  type ShouldRevalidateFunction,
+  useLoaderData,
+  useRevalidator,
+} from "react-router";
 
 import { clientLoader } from "./objects.clientLoader";
 import {
@@ -19,13 +24,18 @@ import { type TreeNode } from "~/components/DirectoryView/buildDirectoryTree";
 import { DirectoryView } from "~/components/DirectoryView/DirectoryView";
 import { ViewModeToggle } from "~/components/DirectoryView/ViewModeToggle";
 import { LoaderView } from "~/components/Loader/LoaderView";
+import { UploadButton } from "~/components/Upload/UploadButton";
+import { canOfferBrowserUpload } from "~/components/Upload/uploadCapability";
 import { viewerRegistry } from "~/components/viewerRegistry";
 import { useCachedSignedFetchFactory } from "~/hooks/useCachedSignedFetchFactory";
+import { useOrgPath } from "~/hooks/useOrgPath";
 import { liveCredentials, resolveResourceId } from "~/utils/connectionsStore/selectors";
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
 import { getFileCategory } from "~/utils/fileType";
 import { toToastVariant } from "~/utils/notifications";
+import { resolveConnectionPrefix } from "~/utils/pathUtils";
 import { createSignedFetch } from "~/utils/signedFetch";
+import { consumeListingStale, setUploadRevalidator } from "~/utils/uploadManager/batchManager";
 
 const ImageViewer = lazy(() =>
   import("~/components/.client/ImageViewer/components/ImageViewer").then((module) => ({
@@ -192,6 +202,9 @@ export const handle = {
 export const shouldRevalidate: ShouldRevalidateFunction = ({ currentUrl, nextUrl }) => {
   if (currentUrl.pathname !== nextUrl.pathname) return true;
   if (currentUrl.search !== nextUrl.search) return true;
+  // An upload batch just landed: the tree cache is already dropped, so the
+  // listing clientLoader must re-run even though the URL did not change.
+  if (consumeListingStale()) return true;
   return false;
 };
 
@@ -209,6 +222,9 @@ export default function ObjectsRoute() {
     connectionError,
   } = useLoaderData<typeof clientLoader>();
   const { toast } = useToast();
+  const revalidator = useRevalidator();
+  const revalidate = revalidator.revalidate;
+  const orgPathFor = useOrgPath();
 
   const signingRegion = useConnectionsStore(
     (state) => state.connections[connectionId]?.provider?.region,
@@ -226,6 +242,21 @@ export default function ObjectsRoute() {
 
   const resourceId = `${connectionId}/${urlPath}`;
 
+  const connection = useConnectionsStore((state) => state.connections[connectionId]);
+  const uploadCapability = canOfferBrowserUpload(connection);
+  const uploadApiBase = `/api/v1${orgPathFor("")}`;
+  const connectionConfig = useConnectionsStore(
+    (state) => state.connections[connectionId]?.connectionConfig,
+  );
+  const uploadInvalidatePrefix = urlPath
+    ? resolveConnectionPrefix(connectionConfig?.prefix, urlPath).prefix
+    : undefined;
+
+  useEffect(() => {
+    const unregister = setUploadRevalidator(() => revalidate());
+    return unregister;
+  }, [revalidate]);
+
   useRecordRecentView(resourceId, { connectionId, pathName: urlPath, name, isSingleFile });
 
   if (connectionError) {
@@ -239,6 +270,15 @@ export default function ObjectsRoute() {
 
     return (
       <DirectoryView kind="entries" node={currentNode}>
+        <UploadButton
+          connectionId={connectionId}
+          connectionName={connectionName}
+          apiBase={uploadApiBase}
+          basePath={urlPath}
+          invalidatePrefix={uploadInvalidatePrefix ?? ""}
+          disabled={!uploadCapability.allowed}
+          reason={uploadCapability.reason}
+        />
         <ViewModeToggle />
       </DirectoryView>
     );
@@ -334,5 +374,17 @@ export default function ObjectsRoute() {
     return <LoaderView label="Loading files…" />;
   }
 
-  return <EmptyStateNoObjects />;
+  return (
+    <EmptyStateNoObjects>
+      <UploadButton
+        connectionId={connectionId}
+        connectionName={connectionName}
+        apiBase={uploadApiBase}
+        basePath={urlPath}
+        invalidatePrefix={uploadInvalidatePrefix ?? ""}
+        disabled={!uploadCapability.allowed}
+        reason={uploadCapability.reason}
+      />
+    </EmptyStateNoObjects>
+  );
 }

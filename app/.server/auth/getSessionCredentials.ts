@@ -161,6 +161,9 @@ export interface ClientConnectionProvider {
   accessLevel: AccessLevel;
   /** True when the connection's provider is credential-less and read-only. */
   isPublic: boolean;
+  /** Whether the provider serves the presigned-PUT multipart data plane the
+   * browser-direct upload flow needs. */
+  browserUploadSupported: boolean;
 }
 
 export interface SessionCredentialsResult {
@@ -285,12 +288,18 @@ export const getAllSessionCredentials = async (
       );
       if (connectionProvider) {
         const grant = pickGrantForUser(connectionProvider, sessionData.user, organization);
+        const providerConfig = getS3ProviderConfig(
+          connectionProvider.endpoint,
+          connectionProvider.region,
+          connectionProvider.providerType,
+        );
         providers[connectionConfig.id] = {
           region: bucketRegionOf(connectionConfig) ?? connectionProvider.region,
           endpoint: connectionProvider.endpoint,
           allowsSharing: connectionProvider.allowsSharing,
           accessLevel: grant?.accessLevel ?? "read-only",
           isPublic: connectionProvider.isPublic,
+          browserUploadSupported: providerConfig.supportsBrowserMultipartUpload,
         };
       }
     }
