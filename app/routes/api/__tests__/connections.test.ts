@@ -13,6 +13,7 @@ vi.mock("~/.server/db/prisma", () => ({
   prisma: {
     connectionConfig: {
       create: vi.fn(),
+      deleteMany: vi.fn(),
       findFirst: vi.fn(),
       findMany: vi.fn(),
       update: vi.fn(),
@@ -58,6 +59,13 @@ function buildArgs(
     params: {},
     context: { get: (k: unknown) => ctx.get(k), set: (k: unknown, v: unknown) => ctx.set(k, v) },
   } as unknown as Parameters<typeof action>[0];
+}
+
+function deleteRequest(org: string, id: string, secret = SECRET): Request {
+  return new Request(
+    `http://localhost/api/connections?org=${encodeURIComponent(org)}&id=${encodeURIComponent(id)}`,
+    { method: "DELETE", headers: { [CONNECTIONS_API_SECRET_HEADER]: secret } },
+  );
 }
 
 function postRequest(payload: unknown, secret = SECRET): Request {
@@ -317,5 +325,49 @@ describe("list", () => {
     expect(serialized).toContain('"scope"');
     expect(serialized).not.toContain("roleArn");
     expect(serialized).not.toContain("endpoint");
+  });
+});
+
+describe("delete", () => {
+  test("deletes a tenant-scoped connection and reports it", async () => {
+    vi.mocked(prisma.connectionConfig.deleteMany).mockResolvedValue({ count: 1 });
+
+    const response = await action(
+      buildArgs(deleteRequest("org1", "conn-1")) as Parameters<typeof action>[0],
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ deleted: true });
+    expect(prisma.connectionConfig.deleteMany).toHaveBeenCalledWith({
+      where: { id: "conn-1", organization: "org1" },
+    });
+  });
+
+  test("an already-gone connection is a 404, the desired state", async () => {
+    vi.mocked(prisma.connectionConfig.deleteMany).mockResolvedValue({ count: 0 });
+
+    const response = await action(
+      buildArgs(deleteRequest("org1", "conn-gone")) as Parameters<typeof action>[0],
+    );
+
+    expect(response.status).toBe(404);
+  });
+
+  test("a missing org or id parameter is a 400 before any query", async () => {
+    const response = await action(
+      buildArgs(deleteRequest("", "conn-1")) as Parameters<typeof action>[0],
+    );
+
+    expect(response.status).toBe(400);
+    expect(prisma.connectionConfig.deleteMany).not.toHaveBeenCalled();
+  });
+
+  test("the wrong secret is a 401 before the method dispatch", async () => {
+    const response = await action(
+      buildArgs(deleteRequest("org1", "conn-1", "wrong")) as Parameters<typeof action>[0],
+    );
+
+    expect(response.status).toBe(401);
+    expect(prisma.connectionConfig.deleteMany).not.toHaveBeenCalled();
   });
 });
