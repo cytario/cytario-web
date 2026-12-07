@@ -25,5 +25,10 @@
  * {@code text-delta-negative}). Without this {@code @source} directive those
  * classes are invisible to the scanner because they live exclusively in
  * {@code node_modules}.
+ *
+ * @source paths are plain relative paths; missing ones are ignored.
+ * First: this repo's own install. Second: installed as a dependency (design
+ * hoisted).
  */
 @source "../node_modules/@cytario/design/dist/";
+@source "../../design/dist/";
