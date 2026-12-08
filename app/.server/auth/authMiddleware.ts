@@ -518,13 +518,19 @@ export const authMiddleware: MiddlewareFunction = async (
     const to = target
       ? `${orgPath(target, keepTail ? subPath : "/")}${keepTail ? url.search : ""}`
       : "/onboarding";
-    const message = `You don't have access to the organization "${pathOrg}" — showing "${target ?? "onboarding"}" instead.`;
-    session.set("notification", { status: "warning", message });
+    // Only a segment that resolves to an alias names an organization the
+    // session could be refused: a reserved word (a bare /connections or
+    // /recent bookmark) is a legacy URL, not a tenant, so it degrades without
+    // a banner claiming an organization named after the route.
     let setCookie: string | undefined;
-    try {
-      setCookie = (await sessionStorage.commitSession(session)).split(",")[0];
-    } catch {
-      // The redirect matters more than the banner.
+    if (urlOrg) {
+      const message = `You don't have access to the organization "${pathOrg}" — showing "${target ?? "onboarding"}" instead.`;
+      session.set("notification", { status: "warning", message });
+      try {
+        setCookie = (await sessionStorage.commitSession(session)).split(",")[0];
+      } catch {
+        // The redirect matters more than the banner.
+      }
     }
     return redirect(to, setCookie ? { headers: { "Set-Cookie": setCookie } } : undefined);
   }
