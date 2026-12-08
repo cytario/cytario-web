@@ -284,4 +284,61 @@ describe("CaptureDeck readiness", () => {
     const props = lastDeckProps() as unknown as { viewState: { detail: ViewState } };
     expect(props.viewState.detail).toBe(viewState);
   });
+
+  test("does not settle while an overlay layer's tiles are still loading", async () => {
+    const { onSettled } = renderDeck();
+    await mountLayers();
+
+    // The channels stack is done; the overlay layer (a second tileset) still
+    // loads. Settling here is the missing-overlays export: the canvas read
+    // happens before the overlay composite drew anything.
+    tiledLayers = [...tilesetWith(6), ...tilesetWith(4, 1, false)];
+    drawFrame();
+
+    expect(onSettled).not.toHaveBeenCalled();
+
+    tiledLayers = [...tilesetWith(6), ...tilesetWith(4)];
+    drawFrame();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not settle while an overlay layer's tiles have no sublayers yet", async () => {
+    const { onSettled } = renderDeck();
+    await mountLayers();
+
+    // Overlay tiles loaded but not built — the same blank-canvas risk the
+    // channels-only gate guards against, now on the overlay layer.
+    tiledLayers = [...tilesetWith(6), ...tilesetWith(4, 0)];
+    drawFrame();
+
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  test("settles on the channels tileset alone when no overlay layers exist", async () => {
+    const { onSettled, onFailed } = renderDeck();
+    await mountLayers();
+
+    // No overlays configured: nothing else must gate the settle, or a
+    // capture without overlays would wait for a layer that never comes.
+    tiledLayers = tilesetWith(6);
+    drawFrame();
+
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  test("an overlay layer selecting nothing does not fail a capture whose channels selected tiles", async () => {
+    const { onSettled, onFailed } = renderDeck();
+    await mountLayers();
+
+    // The overlay's extent can lie outside its data (a parquet tile grid
+    // narrower than the slide) — that is the overlay's own emptiness, not
+    // the capture's. Only a channels tileset that selects nothing means the
+    // framed extent is off the slide.
+    tiledLayers = [...tilesetWith(6), ...tilesetWith(0)];
+    drawFrame();
+
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
 });
