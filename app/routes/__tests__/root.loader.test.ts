@@ -46,6 +46,21 @@ function loaderArgs(pathname: string) {
   } as unknown as Parameters<typeof loader>[0];
 }
 
+/** A session whose last request silently re-authed (marker still set). */
+function remintedLoaderArgs(pathname: string) {
+  const session = {
+    get: (key: string) =>
+      key === "user" ? sessionUser : key === "claimsReminted" ? true : undefined,
+    unset: vi.fn(),
+  };
+  const context = new Map();
+  context.set(sessionContext, session);
+  return {
+    request: new Request(`http://localhost${pathname}`),
+    context: { get: (k: unknown) => context.get(k), set: vi.fn() },
+  } as unknown as Parameters<typeof loader>[0];
+}
+
 describe("root loader client payload", () => {
   test("the request org's group paths reach the client map; other memberships stay alias-only", async () => {
     const result = (await loader(loaderArgs("/alpha/abc"))) as RootLoaderResponse;
@@ -67,5 +82,17 @@ describe("root loader client payload", () => {
     expect(result.user?.adminScopes).toEqual([]);
     expect(result.user?.organizations.alpha.groups).toEqual([]);
     expect(result.user?.organizations.beta.groups).toEqual([]);
+  });
+
+  test("a re-minted session flags the pass and clears the marker", async () => {
+    const result = (await loader(remintedLoaderArgs("/alpha/abc"))) as RootLoaderResponse;
+
+    expect(result.claimsReminted).toBe(true);
+  });
+
+  test("a session without the marker ships no flag", async () => {
+    const result = (await loader(loaderArgs("/alpha/abc"))) as RootLoaderResponse;
+
+    expect(result.claimsReminted).toBeUndefined();
   });
 });

@@ -110,6 +110,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       idToken: tokens.id_token,
     });
     session.set("notification", notification);
+    // The mappers re-ran for this token — claims may have changed out-of-band
+    // (e.g. a checkout's entitlement projection). The marker is consumed by
+    // the root loader, which tells the browser to tell its sibling tabs.
+    session.set("claimsReminted", true);
 
     // The default org for the landing redirect: the cross-app hint, else the
     // persisted preference, membership-validated, else the first alias.

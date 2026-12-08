@@ -81,6 +81,9 @@ export const shouldRevalidate: ShouldRevalidateFunction = ({
 export interface RootLoaderResponse {
   user?: ClientUser;
   notification?: NotificationInput;
+  /** Set on the pass that follows a silent re-auth: the browser announces it
+   * to sibling tabs so they revalidate against the re-minted session. */
+  claimsReminted?: boolean;
   accountSettingsUrl?: string;
   portalUrl?: string;
   docsUrl?: string;
@@ -133,9 +136,11 @@ export const loader = async ({
   const session = context.get(sessionContext);
   const sessionUser = session.get("user");
   const notification = session.get("notification");
+  const claimsReminted = session.get("claimsReminted");
 
-  if (notification) {
-    session.unset("notification");
+  if (notification || claimsReminted) {
+    if (notification) session.unset("notification");
+    if (claimsReminted) session.unset("claimsReminted");
     await sessionStorage.commitSession(session);
   }
 
@@ -170,6 +175,7 @@ export const loader = async ({
   return {
     user: clientUser,
     notification,
+    claimsReminted,
     accountSettingsUrl,
     portalUrl,
     docsUrl,
@@ -224,6 +230,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
       .then((module) => module.purgeForeignPartitions(sub))
       .catch((error) => console.warn("[root] purging stale image-cache partitions failed:", error));
   }, [data?.user?.sub]);
+
+  // A silent re-auth just re-minted the shared session cookie — tell sibling
+  // tabs so they revalidate instead of waiting for their next navigation.
+  useEffect(() => {
+    if (!data?.claimsReminted) return;
+    void import("./hooks/useSessionChannel")
+      .then((module) => module.announceSessionRefresh())
+      .catch((error) =>
+        console.warn("[root] announcing session refresh to sibling tabs failed:", error),
+      );
+  }, [data?.claimsReminted]);
 
   const isNavigating = navigation.state === "loading";
 
