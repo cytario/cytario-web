@@ -388,6 +388,43 @@ describe("cachedSignedFetch", () => {
     expect(warmCalls.filter((call) => call.method === "GET")).toEqual([]);
   });
 
+  test("a wedged cache-storage lookup expires and serves the read from the network", async () => {
+    const storage = makeMemoryStorage();
+    const scope = nextScope();
+    const data = bytes(64, 5);
+    // A stored ETag, so a warm read must look the cached range up before
+    // serving. The cache's match never settles — a wedged Cache Storage
+    // read holding the object's throttle slot with no error.
+    const cold = new CachedSignedFetchFactory(scope, storage.dependencies).wrap(makeS3([], data));
+    await cold(OME_TIFF, { headers: { Range: "bytes=0-31" } });
+    await waitForWrites();
+    await new RangeCachePartition(scope, storage.dependencies).flush();
+
+    const wedged = makeMemoryStorage();
+    const hungDependencies: CacheDependencies = {
+      ...wedged.dependencies,
+      openCache: async () => {
+        await new Promise<Cache>(() => {});
+        throw new Error("unreachable");
+      },
+    };
+    const calls: Call[] = [];
+    const transport = vi.fn<SignedFetch>(async (url, init) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ method, headers, url });
+      return makeS3([], data)(url, init);
+    });
+    // Short budget, like the wedged-HEAD test: the lookup expires fast.
+    const warm = new CachedSignedFetchFactory(scope, hungDependencies, 25).wrap(transport);
+
+    const served = await warm(OME_TIFF, { headers: { Range: "bytes=0-31" } });
+    expect(served.status).toBe(206);
+    // The wedged lookup expired: the read went to the network instead of
+    // waiting forever on the hung Cache Storage open.
+    expect(calls.some((call) => call.method === "GET")).toBe(true);
+  });
+
   test("a hit with an unknown size omits Content-Range instead of emitting bytes a-b/*", async () => {
     const storage = makeMemoryStorage();
     const scope = nextScope();
