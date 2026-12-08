@@ -572,6 +572,44 @@ describe("authMiddleware", () => {
       expect(mockNext).not.toHaveBeenCalled();
       expect(listConnections).not.toHaveBeenCalled();
     });
+
+    test("a reserved legacy segment degrades silently — it is no organization to refuse", async () => {
+      vi.mocked(getSessionData).mockResolvedValue({
+        ...mockSessionData,
+        user: multiOrgUser(),
+      });
+
+      const degrade = async (pathname: string): Promise<Response> => {
+        vi.clearAllMocks();
+        mockNext.mockResolvedValue(new Response("OK"));
+        const request = new Request(`http://localhost${pathname}`);
+        const org = pathname.split("/").filter(Boolean)[0];
+        const args = createMiddlewareArgs({ org }, true, request, new URL(request.url));
+        return (await authMiddleware(
+          args as unknown as Parameters<typeof authMiddleware>[0],
+          mockNext,
+        )) as Response;
+      };
+
+      const legacy = await degrade("/connections");
+
+      expect((legacy as Response & { url: string }).url).toBe("/alpha");
+      // "connections" is a route name, not a tenant: warning the user they
+      // lack access to an organization of that name is a phantom.
+      expect(mockSession.set).not.toHaveBeenCalledWith("notification", expect.anything());
+
+      // A real alias the session cannot use still announces the degradation.
+      const foreign = await degrade("/foreign");
+
+      expect((foreign as Response & { url: string }).url).toBe("/alpha");
+      expect(mockSession.set).toHaveBeenCalledWith(
+        "notification",
+        expect.objectContaining({
+          status: "warning",
+          message: expect.stringContaining('organization "foreign"'),
+        }),
+      );
+    });
   });
 
   describe("Token Refresh Flow", () => {
