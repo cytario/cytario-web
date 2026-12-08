@@ -225,6 +225,9 @@ describe("callback loader", () => {
       "https://app.example.com/auth/callback",
       "test-code-verifier",
     );
+    // The mappers re-ran for this token — the marker tells the browser the
+    // session's claims may have changed out-of-band (sibling-tab refresh).
+    expect(mockSession.set).toHaveBeenCalledWith("claimsReminted", true);
   });
 
   test("redirects to login with flash on missing code/state", async () => {

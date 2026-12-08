@@ -27,6 +27,10 @@ export interface SessionData {
   authTokens: AuthTokens;
   credentials: OrgCredentials;
   notification?: NotificationInput;
+  /** One-shot marker: the last request silently re-authed, so claims (e.g.
+   * entitlements projected by a checkout) may have changed — open tabs must
+   * re-render against the fresh session. Unset on read by the root loader. */
+  claimsReminted?: boolean;
   /** When the zero-org silent re-auth hop was last issued (epoch ms). A
    * cooldown, not a permanent flag: the still-zero-org return pass cannot
    * re-loop, yet a session that later goes stale heals again. */

@@ -15,6 +15,7 @@ import { StoragePickerOutlet } from "~/components/StoragePickerOutlet";
 import { cytarioConfig } from "~/config";
 import { useCredentialsKeepAlive } from "~/hooks/useCredentialsKeepAlive";
 import { useInitConnections, useInitLockedConnections } from "~/hooks/useInitConnections";
+import { useSessionChannelRefresh } from "~/hooks/useSessionChannel";
 import { loadFavorites } from "~/routes/favorites/favorites.loader";
 import { loadRecentlyViewed } from "~/routes/recent/recent.loader";
 import { useConnectionHealthProbe } from "~/utils/connectionsStore/useConnectionHealthProbe";
@@ -98,6 +99,7 @@ export default function ProtectedLayout() {
   useInitLockedConnections(lockedConnections);
   useCredentialsKeepAlive();
   useConnectionHealthProbe();
+  useSessionChannelRefresh();
 
   return (
     <div className="flex h-full flex-col">
