@@ -347,6 +347,47 @@ describe("cachedSignedFetch", () => {
     expect(warmCalls.filter((call) => call.method === "GET")).toEqual([]);
   });
 
+  test("a wedged validation HEAD expires, serves the read cold, and stays retryable", async () => {
+    const storage = makeMemoryStorage();
+    const scope = nextScope();
+    const data = bytes(64, 5);
+    // A stored ETag, so a warm read must validate before serving.
+    const cold = new CachedSignedFetchFactory(scope, storage.dependencies).wrap(makeS3([], data));
+    await cold(OME_TIFF, { headers: { Range: "bytes=0-31" } });
+    await waitForWrites();
+    await new RangeCachePartition(scope, storage.dependencies).flush();
+
+    const warmCalls: Call[] = [];
+    // The HEAD never settles — a hung validation. The range read behind it
+    // must not wait on it forever: the budget expires, the read serves cold
+    // from the network, and the validation stays retryable.
+    let hungHead = true;
+    const wedgedHead = vi.fn<SignedFetch>(async (url, init) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      warmCalls.push({ method, headers: init?.headers as Record<string, string>, url });
+      if (method === "HEAD" && hungHead) {
+        await new Promise<void>(() => {});
+      }
+      return makeS3([], data)(url, init);
+    });
+    const warm = new CachedSignedFetchFactory(scope, storage.dependencies, 25).wrap(wedgedHead);
+
+    const served = await warm(OME_TIFF, { headers: { Range: "bytes=0-31" } });
+    expect(served.status).toBe(206);
+    // The wedged validation went cold: the range GET ran, and no cached
+    // entry could have been served (the HEAD never returned an ETag).
+    expect(warmCalls.some((call) => call.method === "GET")).toBe(true);
+
+    // Retryable: with the transport healthy again, a later read re-runs
+    // the validation instead of staying pinned to the cold path forever.
+    hungHead = false;
+    warmCalls.length = 0;
+    const recovered = await warm(OME_TIFF, { headers: { Range: "bytes=0-31" } });
+    expect(recovered.status).toBe(206);
+    expect(warmCalls.some((call) => call.method === "HEAD")).toBe(true);
+    expect(warmCalls.filter((call) => call.method === "GET")).toEqual([]);
+  });
+
   test("a hit with an unknown size omits Content-Range instead of emitting bytes a-b/*", async () => {
     const storage = makeMemoryStorage();
     const scope = nextScope();
