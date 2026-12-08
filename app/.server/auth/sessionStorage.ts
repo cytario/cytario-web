@@ -27,6 +27,10 @@ export interface SessionData {
   authTokens: AuthTokens;
   credentials: OrgCredentials;
   notification?: NotificationInput;
+  /** When the zero-org silent re-auth hop was last issued (epoch ms). A
+   * cooldown, not a permanent flag: the still-zero-org return pass cannot
+   * re-loop, yet a session that later goes stale heals again. */
+  orgHealAttemptedAt?: number;
 }
 
 export type SessionFlashData = {

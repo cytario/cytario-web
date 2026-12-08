@@ -838,10 +838,20 @@ describe("authMiddleware", () => {
   describe("Onboarding Redirect", () => {
     // A zero-org session has no memberships, so any `/:org` URL would read as
     // a foreign org — these tests use reserved-root paths (no org segment).
+    // The first-pass document funnel is the heal hop (see the Zero-org session
+    // heal block); these tests start from the marker set — the post-hop pass.
     const zeroOrgArgs = () => {
       const request = new Request("http://localhost/recent");
       return createMiddlewareArgs({}, true, request, new URL(request.url));
     };
+
+    beforeEach(() => {
+      mockSession.data.orgHealAttemptedAt = Date.now();
+    });
+
+    afterEach(() => {
+      delete mockSession.data.orgHealAttemptedAt;
+    });
 
     test("redirects zero-org sessions to /onboarding before fetching credentials", async () => {
       vi.mocked(getSessionData).mockResolvedValue({
@@ -906,6 +916,168 @@ describe("authMiddleware", () => {
       );
 
       expect((result as Response).status).toBe(401);
+    });
+  });
+
+  describe("Zero-org session heal (silent re-auth hop)", () => {
+    // Same reserved-root shape as the Onboarding Redirect block: a zero-org
+    // session has no memberships, so any /:org URL would read as foreign.
+    const zeroOrgArgs = (path = "/recent") => {
+      const request = new Request(`http://localhost${path}`);
+      return createMiddlewareArgs({}, true, request, new URL(request.url));
+    };
+
+    test("a zero-org document navigation redirects through /auth/refresh before the gates run", async () => {
+      vi.mocked(getSessionData).mockResolvedValue({
+        ...mockSessionData,
+        user: mock.user({ organizations: {} }),
+      });
+
+      const args = zeroOrgArgs("/recent?tab=all");
+
+      const result = await authMiddleware(
+        args as unknown as Parameters<typeof authMiddleware>[0],
+        mockNext,
+      );
+
+      expect(result).toBeInstanceOf(Response);
+      expect((result as Response).status).toBe(302);
+      expect(redirect).toHaveBeenCalledWith(
+        `/auth/refresh?return_to=${encodeURIComponent("/recent?tab=all")}`,
+        expect.objectContaining({ headers: { "Set-Cookie": "session-cookie" } }),
+      );
+      // The heal hop precedes the gates and any tenant work.
+      expect(runGates).not.toHaveBeenCalled();
+      expect(listConnections).not.toHaveBeenCalled();
+      expect(getAllSessionCredentials).not.toHaveBeenCalled();
+      expect(mockNext).not.toHaveBeenCalled();
+    });
+
+    test("sets the one-shot marker so the still-zero-org return pass cannot re-loop", async () => {
+      vi.mocked(getSessionData).mockResolvedValue({
+        ...mockSessionData,
+        user: mock.user({ organizations: {} }),
+      });
+      const session = mock.session({ orgHealAttemptedAt: Date.now() });
+      const request = new Request("http://localhost/recent");
+      const context = new Map();
+      context.set(sessionContext, session);
+      const args = {
+        request,
+        url: new URL(request.url),
+        params: {},
+        context: {
+          get: (key: unknown) => context.get(key),
+          set: vi.fn((key: unknown, value: unknown) => context.set(key, value)),
+        },
+      };
+
+      // Gate answers the still-zero-org return pass with the portal redirect.
+      vi.mocked(runGates).mockResolvedValue({
+        kind: "redirect",
+        url: "https://portal.example.com/onboard?return_to=...",
+      });
+
+      const result = await authMiddleware(
+        args as unknown as Parameters<typeof authMiddleware>[0],
+        mockNext,
+      );
+
+      expect((result as Response).status).toBe(302);
+      expect(redirect).not.toHaveBeenCalledWith(
+        expect.stringContaining("/auth/refresh"),
+        expect.anything(),
+      );
+      expect(runGates).toHaveBeenCalled();
+      expect(mockNext).not.toHaveBeenCalled();
+    });
+
+    test("an org resolving on the return pass proceeds authenticated and clears the marker", async () => {
+      vi.mocked(getSessionData).mockResolvedValue(mockSessionData);
+      const session = mock.session({ orgHealAttemptedAt: Date.now() });
+      const request = new Request("http://localhost/org1");
+      const context = new Map();
+      context.set(sessionContext, session);
+      const args = {
+        request,
+        url: new URL(request.url),
+        params: {},
+        context: {
+          get: (key: unknown) => context.get(key),
+          set: vi.fn((key: unknown, value: unknown) => context.set(key, value)),
+        },
+      };
+
+      await authMiddleware(args as unknown as Parameters<typeof authMiddleware>[0], mockNext);
+
+      expect(mockNext).toHaveBeenCalled();
+      expect(session.unset).toHaveBeenCalledWith("orgHealAttemptedAt");
+      expect(sessionStorage.commitSession).toHaveBeenCalled();
+    });
+
+    test("a JSON-accepting zero-org request still gets the 401, never the heal hop", async () => {
+      vi.mocked(getSessionData).mockResolvedValue({
+        ...mockSessionData,
+        user: mock.user({ organizations: {} }),
+      });
+
+      const args = zeroOrgArgs();
+      args.request.headers.set("accept", "application/json");
+
+      const result = await authMiddleware(
+        args as unknown as Parameters<typeof authMiddleware>[0],
+        mockNext,
+      );
+
+      expect((result as Response).status).toBe(401);
+      expect(redirect).not.toHaveBeenCalledWith(
+        expect.stringContaining("/auth/refresh"),
+        expect.anything(),
+      );
+    });
+
+    test("an org-bearing session never takes the heal hop", async () => {
+      const args = createMiddlewareArgs();
+
+      await authMiddleware(args as unknown as Parameters<typeof authMiddleware>[0], mockNext);
+
+      expect(mockNext).toHaveBeenCalled();
+      expect(redirect).not.toHaveBeenCalled();
+    });
+
+    test("a heal attempt older than one token TTL is spent — the hop fires again", async () => {
+      vi.mocked(getSessionData).mockResolvedValue({
+        ...mockSessionData,
+        user: mock.user({ organizations: {} }),
+      });
+      // A zero-org pass this old predates any claim the hop could mint; the
+      // membership map may have gone stale since, so the heal is re-offered.
+      const session = mock.session({
+        orgHealAttemptedAt: Date.now() - 6 * 60 * 1000,
+      });
+      const request = new Request("http://localhost/recent");
+      const context = new Map();
+      context.set(sessionContext, session);
+      const args = {
+        request,
+        url: new URL(request.url),
+        params: {},
+        context: {
+          get: (key: unknown) => context.get(key),
+          set: vi.fn((key: unknown, value: unknown) => context.set(key, value)),
+        },
+      };
+
+      const result = await authMiddleware(
+        args as unknown as Parameters<typeof authMiddleware>[0],
+        mockNext,
+      );
+
+      expect((result as Response).status).toBe(302);
+      expect(redirect).toHaveBeenCalledWith(
+        `/auth/refresh?return_to=${encodeURIComponent("/recent")}`,
+        expect.anything(),
+      );
     });
   });
 
@@ -1059,6 +1231,9 @@ describe("authMiddleware", () => {
         ...mockSessionData,
         user: mock.user({ organizations: {} }),
       });
+      // Post-heal pass: the cooldown is active, so the funnel falls to the
+      // built-in /onboarding redirect rather than re-looping the heal hop.
+      mockSession.data.orgHealAttemptedAt = Date.now();
 
       // Reserved-root path: no org segment for a zero-org session to miss.
       const request = new Request("http://localhost/recent");

@@ -283,6 +283,39 @@ const applyGates = async (
   return { lockedConnections: [] };
 };
 
+// The access token's TTL: an org claim older than this cannot be blamed on
+// staleness — it is at least as fresh as any the silent re-auth would mint.
+// The zero-org heal hop is suppressed for this window after an attempt.
+const ORG_HEAL_COOLDOWN_MS = 5 * 60 * 1000;
+
+/**
+ * A zero-org document navigation first loops through the silent re-auth hop:
+ * the session's membership map is only as fresh as its last authentication,
+ * and a membership added out-of-band since then is invisible to a refresh
+ * grant (the grant reissues from Keycloak's cached session without re-running
+ * the claim mappers) — only a fresh `prompt=none` authentication re-resolves
+ * it. The cooldown (one token TTL, not a permanent flag) keeps the hop from
+ * looping on a genuinely org-less session while letting a later visit take
+ * it again; the still-zero-org return pass falls through to the gate's
+ * onboarding redirect with a verified-fresh membership map. Data and API
+ * requests keep the machine-readable zero-org responses instead.
+ */
+const orgHealRedirect = async (url: URL, session: CytarioSession): Promise<Response> => {
+  console.info(`${label} Zero-org document request, attempting silent re-auth`);
+  session.set("orgHealAttemptedAt", Date.now());
+  const returnTo = `${url.pathname}${url.search}`;
+  return redirect(`/auth/refresh?return_to=${encodeURIComponent(returnTo)}`, {
+    headers: { "Set-Cookie": await sessionStorage.commitSession(session) },
+  });
+};
+
+// Within the cooldown the hop is spent: an attempt this fresh already
+// re-resolved the memberships, so another hop could only loop.
+const orgHealOnCooldown = (session: CytarioSession): boolean => {
+  const attemptedAt = session.get("orgHealAttemptedAt");
+  return typeof attemptedAt === "number" && Date.now() - attemptedAt < ORG_HEAL_COOLDOWN_MS;
+};
+
 const noOrganizationResponse = (request: Request, pathname: string): Response => {
   console.info(`${label} No active organization on session`);
   // Document requests funnel to the onboarding screen;
@@ -326,10 +359,12 @@ const refreshSessionTokens = async (
     return undefined;
   }
 
-  // The fresh access token carries the current `organization` claim —
-  // re-derive the membership map so an org added (or revoked) since
-  // login shows up now, not at the next login. The session stores no
-  // org; the request-org resolution handles a lost membership.
+  // The fresh access token re-derives the membership map from claims resolved
+  // at refresh time. A membership added out-of-band after login still cannot
+  // appear here — the refresh grant reissues from Keycloak's cached session
+  // without re-running the mappers; only a fresh authentication does (the
+  // /auth/refresh route). This tail therefore covers a membership revoked
+  // since login, not one added.
   const refreshedUser =
     profileFromTokenClaims(decodeJwtClaims(newAuthTokens.accessToken)) ?? sessionData.user;
   if (refreshedUser !== sessionData.user) {
@@ -350,6 +385,14 @@ const proceedAuthenticated = async (
   gateLockedConnections: LockedConnection[],
   persistCredentials: (credentials: SessionData["credentials"]) => Promise<void>,
 ): Promise<unknown> => {
+  // An org resolved: the heal hop's cooldown entry is spent. Cleared here —
+  // not on the fresh authentication itself — so a still-zero-org return pass
+  // cannot re-loop; a failed commit at worst shortens the cooldown, never
+  // extends it beyond one token TTL.
+  if (session.get("orgHealAttemptedAt") !== undefined) {
+    session.unset("orgHealAttemptedAt");
+    await sessionStorage.commitSession(session).catch(() => undefined);
+  }
   // The request org drives everything below: the derived entitlements
   // (groups, admin scopes, attributes of THIS org), the slice read/minted,
   // and the bucket the result is persisted into. Other tabs' orgs are never
@@ -432,6 +475,19 @@ export const authMiddleware: MiddlewareFunction = async (
   const requestOrganization =
     resolveRequestOrganization(url, updatedSessionData.user) ??
     (await resolveDefaultOrganization(updatedSessionData.user, incomingHint));
+
+  // A zero-org document navigation heals first: the session's membership map
+  // may simply predate a membership added out-of-band, and the silent re-auth
+  // hop re-resolves it before the gates see the zero-org identity. The cooldown
+  // makes the hop loop-safe — a still-zero-org return pass proceeds to the
+  // gates (portal onboarding) with a verified-fresh map instead of looping.
+  if (
+    !requestOrganization &&
+    !wantsJsonResponse(request, url.pathname) &&
+    !orgHealOnCooldown(session)
+  ) {
+    return orgHealRedirect(url, session);
+  }
 
   const gateResult = await applyGates(
     request,
