@@ -378,8 +378,8 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
     getProviderCatalogMock.mockReset();
   });
 
-  test("connectionFetch throws when no matching catalog is found", () => {
-    expect(() =>
+  test("connectionFetch throws when no matching catalog is found", async () => {
+    await expect(
       withHostRequestContext(mockRequestData, () =>
         hostCapabilities.connectionFetch("nonexistent", "https://harbor.example.com/v2/"),
       ),
