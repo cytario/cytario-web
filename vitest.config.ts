@@ -1,6 +1,5 @@
 import dotenv from "dotenv";
 import path from "path";
-import tsconfigPaths from "vite-tsconfig-paths";
 import { defineConfig } from "vitest/config";
 
 dotenv.config({ path: ".env.test" });
@@ -28,11 +27,12 @@ const assetUrlPlugin = () => ({
 });
 
 export default defineConfig({
-  plugins: [tsconfigPaths(), assetUrlPlugin()],
+  plugins: [assetUrlPlugin()],
   define: {
     __BUILD_ID__: JSON.stringify("test"),
   },
   resolve: {
+    tsconfigPaths: true,
     // A git worktree's node_modules is a symlink into the sibling checkout;
     // resolving realpaths would move every dependency outside the vite root
     // and vite's module server denies their ?url imports (DuckDB's worker

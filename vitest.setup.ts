@@ -1,4 +1,4 @@
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 import { mockAnimationsApi } from "jsdom-testing-mocks";
 import { createElement } from "react";
 import { beforeAll } from "vitest";
