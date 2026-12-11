@@ -96,7 +96,7 @@
     "@loaders.gl/core": "4.5.5",
     "@loaders.gl/gis": "4.5.5",
     "@loaders.gl/gltf": "4.5.5",
-    "@loaders.gl/images": "4.5.5",
+    "@loaders.gl/images": "5.0.7",
     "@loaders.gl/loader-utils": "4.5.5",
     "@loaders.gl/mvt": "4.5.5",
     "@loaders.gl/schema": "4.5.5",
