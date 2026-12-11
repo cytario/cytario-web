@@ -31,9 +31,44 @@ bucketPolicyStatus   BucketPolicyStatus @default(none)
 grants         ConnectionGrant[] @relation("ConnectionGrants")
 recentlyViewed RecentlyViewed[]   @relation("RecentlyViewedConnection")
 pinnedPaths    PinnedPath[]       @relation("PinnedPathConnection")
+uploads        UploadSession[]
 
 @@index([organization, providerConnectionId, bucketName, prefix])
 @@index([organization, name])
+}
+
+enum UploadSessionStatus {
+  PENDING
+  COMPLETED
+  ABORTED
+  FAILED
+}
+
+/// A browser-direct multipart upload in progress. One row per (user,
+/// connection, object path) while PENDING; the lifecycle is begin → complete or
+/// abort, and a DB-only sweep flips ancient PENDING rows to FAILED (S3-side
+/// reaping is the bucket lifecycle's job). Concurrent begins for the same
+/// (user, connection, path) can each create a PENDING row; the loser's S3
+/// upload is reaped by the bucket lifecycle and its row by the stale sweep.
+model UploadSession {
+  id           String             @id @default(cuid())
+  organization String
+  userId       String
+  connectionId String
+  connection   ConnectionConfig   @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  objectPath   String
+  contentType  String
+  size         BigInt
+  partCount    Int
+  s3UploadId   String?
+  versionId    String?
+  status       UploadSessionStatus
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  @@index([userId, connectionId, objectPath, status])
+  @@index([organization, connectionId, status])
+  @@index([organization, status, createdAt])
 }
 
 model ConnectionGrant {

@@ -13,6 +13,11 @@ vi.mock("@cytario/design", () => ({
     <a href={href}>{children}</a>
   ),
   H1: ({ children }: { children?: React.ReactNode }) => <h1>{children}</h1>,
+  Icon: () => null,
+  IconButton: () => null,
+  Button: () => null,
+  ProgressBar: () => null,
+  Spinner: () => null,
 }));
 
 function refusal(overrides: Record<string, unknown> = {}) {

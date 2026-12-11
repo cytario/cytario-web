@@ -58,6 +58,7 @@ const seedConnection = () => {
         allowsSharing: false,
         isPublic: false,
         accessLevel: "read-only",
+        browserUploadSupported: false,
       },
     },
   );
