@@ -160,7 +160,7 @@ jobs:
           fi
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4
+        uses: sigstore/cosign-installer@v4.1.4
 
       # Keyless signing with the GitHub OIDC identity. The multi-arch index
       # digest is content-addressed, so the same digest signs both registries.
