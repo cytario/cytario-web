@@ -29,6 +29,13 @@ export default defineConfig({
 
   resolve: {
     tsconfigPaths: true,
+    // The tarball install runs `cytario-web build` from a consumer's
+    // node_modules — vite 8's native tsconfig resolution does not pick up
+    // the package's own tsconfig there, so the `~/*` alias needs an explicit
+    // entry to keep resolving for downstream builds.
+    alias: {
+      "~": resolve(__dirname, "app"),
+    },
     ...localDevelopment.resolve,
     // A file:-linked plugin (local harness, paired CI) resolves its own
     // @cytario/design from its own node_modules, whose react-aria-components
