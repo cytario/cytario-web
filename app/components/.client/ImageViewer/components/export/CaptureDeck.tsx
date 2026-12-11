@@ -68,6 +68,31 @@ type DeckLike = {
   layerManager?: { getLayers?: () => DeckLayer[] };
 };
 
+/** Every tileset-bearing layer of the composition, ready: the channels stack and
+ *  each overlay layer (both deck TileLayers) — the readiness the old gate
+ *  checked only for the first tileset it found, which is the channels layer.
+ *  An overlay that selected nothing is that overlay's own emptiness (a tile
+ *  grid narrower than the slide), never the capture's: the off-slide failure
+ *  stays reserved for a composition where NO finished tileset selected anything. */
+const allTilesetsRendered = (layers: DeckLayer[]): { ready: boolean; empty: boolean } => {
+  const tilesets = layers
+    .map((layer) => layer.state?.tileset)
+    .filter((tileset): tileset is TileTileset => tileset !== undefined);
+  if (tilesets.length === 0) return { ready: false, empty: false };
+  const finished = tilesets.filter((tileset) => tileset.isLoaded === true);
+  const selectedAnything = finished.some((tileset) => tilesRendered(tileset) > 0);
+  return {
+    // A tileset that finished and selected nothing has nothing to draw and
+    // gates nothing (an overlay grid narrower than the slide); one still
+    // loading, or loaded but without built sublayers, keeps the capture
+    // waiting — settling past it would read a canvas it never drew into.
+    ready: tilesets.every((tileset) => selectedNothing(tileset) || tilesRendered(tileset) > 0),
+    // The off-slide verdict needs the whole composition settled on emptiness:
+    // every tileset finished, and none of them selected a single tile.
+    empty: finished.length === tilesets.length && finished.length > 0 && !selectedAnything,
+  };
+};
+
 /**
  * The one deck surface the capture runs on: a plain `<DeckGL>` rendering the
  * shared layer composition (`useViewerLayers`) at the framed view state. The
@@ -76,12 +101,13 @@ type DeckLike = {
  * without the view state accounting for it. luma sizes the buffer from the
  * DOM, so the container is always CSS-sized — never detached.
  *
- * Ready means a frame was drawn with every selected tile of the framed extent
- * loaded and built: the check runs in `onAfterRender`, so the canvas it hands
- * over holds those tiles. `isLoaded` alone is not enough — a fresh tileset with
- * no built sublayers, or one whose selection is empty, reports loaded too, and
- * settling there copies a canvas that was never drawn into. An empty selection
- * fails the capture instead.
+ * Ready means a frame was drawn with every selected tile of every tile-bearing
+ * layer — the channels stack and each overlay layer — loaded and built: the
+ * check runs in `onAfterRender`, so the canvas it hands over holds those tiles
+ * and the overlays drawn onto them. `isLoaded` alone is not enough — a fresh
+ * tileset with no built sublayers, or one whose selection is empty, reports
+ * loaded too, and settling there copies a canvas that was never drawn into. An
+ * empty selection fails the capture instead.
  *
  * The capture never reads the viewer's loading counters: they are a cosmetic
  * indicator (see `useTilesLoading`), they are written by both this deck and
@@ -154,22 +180,20 @@ export const CaptureDeck = ({
     if (settledRef.current || failedRef.current) return;
 
     const deck = (deckRef.current?.deck ?? null) as DeckLike | null;
-    const tiled = deck?.layerManager?.getLayers?.().find((layer) => layer.state?.tileset);
-    const tileset = tiled?.state?.tileset;
-    const tileCount = tilesRendered(tileset);
+    const layers = deck?.layerManager?.getLayers?.() ?? [];
+    const { ready, empty } = allTilesetsRendered(layers);
 
-    if (tileCount === 0) {
-      if (selectedNothing(tileset)) {
-        // No tile exists at all for the framed extent — the region lies off the
-        // scanned slide. That is a machinery fact.
-        failedRef.current = true;
-        onFailed(
-          "The selected area lies outside the scanned region, so there is nothing to export.",
-        );
-      }
-      // Otherwise the tiles are still loading: keep the frames coming.
+    // No tileset selected anything for the framed extent — the region lies
+    // off the scanned data. That is a machinery fact. It is distinct from a
+    // partially-empty composition (channels done, an overlay grid selecting
+    // nothing of its own), which settles and renders what the channels drew.
+    if (empty) {
+      failedRef.current = true;
+      onFailed("The selected area lies outside the scanned region, so there is nothing to export.");
       return;
     }
+    // Otherwise some layer's tiles are still loading: keep the frames coming.
+    if (!ready) return;
 
     const canvas = deck?.getCanvas?.();
     if (!canvas) {
