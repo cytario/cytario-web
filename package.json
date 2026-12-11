@@ -126,7 +126,7 @@
     "dotenv": "^18.0.0",
     "express": "^5.0.0",
     "filesize": "^11.0.0",
-    "geotiff": "^2.0.5",
+    "geotiff": "^3.0.0",
     "idb-keyval": "^6.2.2",
     "immer": "^11.2.14",
     "ioredis": "^6.1.1",
