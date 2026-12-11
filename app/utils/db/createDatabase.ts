@@ -32,7 +32,20 @@ const createDatabaseInternal = async (resourceId: string, provider?: DatabasePro
   await db.open({ allowUnsignedExtensions: true });
 
   const connection = await db.connect();
+  await configureS3Connection(connection, provider);
 
+  return { connection, db };
+};
+
+type DuckDbHandle = Awaited<ReturnType<typeof createDatabaseInternal>>;
+type DuckDbConnection = DuckDbHandle["connection"];
+
+/** Extension + S3 addressing shared by the pooled connection and the Data
+ *  Grid's isolated second connection: both read the same bucket. */
+const configureS3Connection = async (
+  connection: DuckDbConnection,
+  provider?: DatabaseProvider | null,
+) => {
   // Pin the extension loader at the cytario origin — going to
   // `extensions.duckdb.org` would leak the user's IP and is blocked by CSP.
   if (typeof window !== "undefined") {
@@ -65,11 +78,7 @@ const createDatabaseInternal = async (resourceId: string, provider?: DatabasePro
   await connection.query(`SET s3_use_ssl=${useSSL}`);
 
   console.info(`[createDatabase] DuckDB initialized (endpoint: ${hostname}, style: path)`);
-
-  return { connection, db };
 };
-
-type DuckDbHandle = Awaited<ReturnType<typeof createDatabaseInternal>>;
 
 // Keyed by the connection itself so a rebuilt connection can never inherit a
 // stale "already applied" verdict.
@@ -136,20 +145,10 @@ function evictBeyondCap() {
 }
 
 /**
- * STS credentials rotate hourly while a cached connection lives for the whole
- * viewer session — re-apply the `SET s3_*` trio whenever the caller resolves a
- * different `AccessKeyId` than the connection last saw.
- *
- * Borrow contract: every successful call must be paired with exactly one
- * `releaseDatabase(resourceId)` once the caller's work is done (a
- * `try/finally` around all query work). A missing release pins the handle —
- * and once it is evicted, its worker — in memory for the session.
+ * Take a borrow on the LRU-tracked handle for `resourceId` and resolve it,
+ * undoing the borrow if the instance fails to initialize.
  */
-export const createDatabase = async (
-  resourceId: string,
-  credentials: Credentials | null,
-  provider?: DatabaseProvider | null,
-) => {
+const borrowHandle = async (resourceId: string, provider?: DatabaseProvider | null) => {
   let tracked = evictedHandles.get(resourceId);
   if (tracked) {
     evictedHandles.delete(resourceId);
@@ -178,14 +177,31 @@ export const createDatabase = async (
   // resolving the handle defers termination past this call's release.
   tracked.borrows += 1;
 
-  let connection: DuckDbHandle["connection"];
   try {
-    ({ connection } = await tracked.promise);
+    return await tracked.promise;
   } catch (error) {
     tracked.borrows = Math.max(0, tracked.borrows - 1);
     dropFailedHandle(resourceId, tracked);
     throw error;
   }
+};
+
+/**
+ * STS credentials rotate hourly while a cached connection lives for the whole
+ * viewer session — re-apply the `SET s3_*` trio whenever the caller resolves a
+ * different `AccessKeyId` than the connection last saw.
+ *
+ * Borrow contract: every successful call must be paired with exactly one
+ * `releaseDatabase(resourceId)` once the caller's work is done (a
+ * `try/finally` around all query work). A missing release pins the handle —
+ * and once it is evicted, its worker — in memory for the session.
+ */
+export const createDatabase = async (
+  resourceId: string,
+  credentials: Credentials | null,
+  provider?: DatabaseProvider | null,
+) => {
+  const { connection } = await borrowHandle(resourceId, provider);
 
   const previous = pendingApplications.get(resourceId) ?? Promise.resolve();
   const application = previous.then(async () => {
@@ -211,6 +227,67 @@ export const createDatabase = async (
 };
 
 /**
+ * A second connection on the same LRU-tracked instance, for work that must not
+ * share the pooled connection's session: user-authored SQL and the grid's
+ * materialized tables (`CREATE OR REPLACE TEMP …` is session-scoped, so writing
+ * it on the pooled connection would collide with overlay queries).
+ *
+ * `lock_configuration` is deliberately NOT set here. Measured on the shipped
+ * duckdb-wasm build (v1.4.3, browser bundle): with no lock, the pooled, a
+ * second, and a later-created connection all accept `SET s3_access_key_id`;
+ * after this connection sets `lock_configuration=true`, the pooled
+ * connection's credential re-apply is refused with "the configuration has been
+ * locked". It is therefore a database-level setting, and setting it would
+ * freeze the hourly STS rotation the pooled connection depends on — the app
+ * would lose S3 access once the credentials expire. Read-only enforcement for
+ * user SQL is the statement allowlist plus DuckDB's own single-statement
+ * prepare instead.
+ *
+ * `enable_external_access=false` is likewise not set: it refuses the very
+ * reads the grid performs (`read_parquet`, `read_csv_auto` and
+ * `parquet_file_metadata` on the object all fail with "Permission Error:
+ * Cannot access file"), and it blocks `LOAD` of the httpfs extension.
+ *
+ * Borrow contract: like `createDatabase`, every successful call resolves a
+ * borrow that the caller releases with `releaseDatabase(resourceId)`.
+ */
+const isolatedConnections = new WeakMap<DuckDbHandle["db"], DuckDbConnection>();
+
+const isolatedApplications = new WeakMap<DuckDbConnection, string>();
+
+export const createIsolatedDatabase = async (
+  resourceId: string,
+  credentials: Credentials | null,
+  provider?: DatabaseProvider | null,
+) => {
+  const { db } = await borrowHandle(resourceId, provider);
+
+  try {
+    let connection = isolatedConnections.get(db);
+    if (!connection) {
+      connection = await db.connect();
+      await configureS3Connection(connection, provider);
+      isolatedConnections.set(db, connection);
+    }
+
+    const appliedKey = credentials?.AccessKeyId ?? ANONYMOUS_S3_KEY_ID;
+    if (isolatedApplications.get(connection) !== appliedKey) {
+      if (credentials) {
+        await applyS3Credentials(connection, credentials);
+      }
+      isolatedApplications.set(connection, appliedKey);
+    }
+
+    return connection;
+  } catch (error) {
+    // The borrow is already counted; leaking it pins the handle (and, once
+    // evicted, its worker) in memory for the session.
+    releaseDatabase(resourceId);
+    throw error;
+  }
+};
+
+/**
  * Release a `createDatabase` borrow. The last release of an evicted handle
  * terminates it; a live handle simply stays in the LRU.
  */
@@ -232,5 +309,4 @@ export const __resetDuckDbHandlesForTests = () => {
   evictedHandles.clear();
   pendingApplications.clear();
 };
-
 export { applyS3Credentials } from "./csvCredentials";
