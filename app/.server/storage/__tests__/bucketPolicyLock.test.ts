@@ -1,5 +1,11 @@
+import type { Mock } from "vitest";
+
 import { bucketPolicyLockKey, withBucketPolicyLock } from "../bucketPolicyLock";
 import { redis } from "~/.server/db/redis";
+
+const redisSetMock = vi.mocked(redis.set) as unknown as Mock<
+  (key: string, value: string, ...options: unknown[]) => Promise<"OK" | null>
+>;
 
 vi.mock("~/.server/db/redis", () => ({
   redis: {
@@ -22,7 +28,7 @@ describe("withBucketPolicyLock", () => {
   });
 
   test("acquires the pinned lock key with NX + TTL, runs fn, releases atomically", async () => {
-    vi.mocked(redis.set).mockResolvedValue("OK");
+    redisSetMock.mockResolvedValue("OK");
     vi.mocked(redis.eval).mockResolvedValue(1);
 
     const result = await withBucketPolicyLock(
@@ -49,7 +55,7 @@ describe("withBucketPolicyLock", () => {
   });
 
   test("releases the lock even when fn throws", async () => {
-    vi.mocked(redis.set).mockResolvedValue("OK");
+    redisSetMock.mockResolvedValue("OK");
     vi.mocked(redis.eval).mockResolvedValue(1);
 
     await expect(
@@ -62,7 +68,7 @@ describe("withBucketPolicyLock", () => {
   });
 
   test("throws (fails closed) when the lock can never be acquired", async () => {
-    vi.mocked(redis.set).mockResolvedValue(null);
+    redisSetMock.mockResolvedValue(null);
 
     await expect(
       withBucketPolicyLock("123456789012", "b", async () => "unreached"),

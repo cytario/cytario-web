@@ -22,7 +22,6 @@
     "strict": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "baseUrl": ".",
     "paths": {
       "~/*": ["./app/*"],
       "@cytario/plugin-api": ["./packages/plugin-api/src/index.ts"]

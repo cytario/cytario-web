@@ -3,10 +3,9 @@ import tailwindcss from "@tailwindcss/vite";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
-import tsconfigPaths from "vite-tsconfig-paths";
 
-import { cytarioPlugins } from "./vite-plugins/cytario-plugins";
-import { buildLocalDevelopmentConfig, parseCytarioLocalPaths } from "./vite-plugins/local-paths";
+import { cytarioPlugins } from "./vite-plugins/cytario-plugins.js";
+import { buildLocalDevelopmentConfig, parseCytarioLocalPaths } from "./vite-plugins/local-paths.js";
 
 const localPaths = parseCytarioLocalPaths(process.env.CYTARIO_LOCAL_PATHS);
 
@@ -22,13 +21,21 @@ if (missingEntryPoints.length > 0) {
 const localDevelopment = buildLocalDevelopmentConfig(localPaths);
 
 export default defineConfig({
-  plugins: [cytarioPlugins(), tailwindcss(), reactRouter(), tsconfigPaths()],
+  plugins: [cytarioPlugins(), tailwindcss(), reactRouter()],
 
   define: {
     __BUILD_ID__: JSON.stringify(new Date().toISOString()),
   },
 
   resolve: {
+    tsconfigPaths: true,
+    // The tarball install runs `cytario-web build` from a consumer's
+    // node_modules — vite 8's native tsconfig resolution does not pick up
+    // the package's own tsconfig there, so the `~/*` alias needs an explicit
+    // entry to keep resolving for downstream builds.
+    alias: {
+      "~": resolve(__dirname, "app"),
+    },
     ...localDevelopment.resolve,
     // A file:-linked plugin (local harness, paired CI) resolves its own
     // @cytario/design from its own node_modules, whose react-aria-components

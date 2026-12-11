@@ -32,7 +32,7 @@ resource "keycloak_openid_client" "cytario_web" {
 # The nested `organization` claim the app reads
 # (`{ "<alias>": { groups: [...] } }`): the built-in organization scope
 # carries it, including the org-scoped group paths.
-resource "keycloak_openid_client_default_scopes" "cytario_web" {
+resource "keycloak_client_scope_assignments" "cytario_web" {
   realm_id  = keycloak_realm.cytario.id
   client_id = keycloak_openid_client.cytario_web.id
 
@@ -45,6 +45,8 @@ resource "keycloak_openid_client_default_scopes" "cytario_web" {
     "basic",
     keycloak_openid_client_scope.groups.name,
   ]
+
+  optional_scopes = []
 }
 
 # The top-level `groups` claim (realm groups) — carried for parity with the

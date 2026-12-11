@@ -67,7 +67,7 @@ describe("revokeGrant (SDS-CY-080901, SRS-CY-416106)", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(revokeGrant("sess-123")).rejects.toThrow(/403/);
-    expect(revokeGrant("sess-123")).rejects.toBeInstanceOf(KeycloakAdminError);
+    await expect(revokeGrant("sess-123")).rejects.toBeInstanceOf(KeycloakAdminError);
   });
 
   test("throws on an empty offlineSessionId", async () => {

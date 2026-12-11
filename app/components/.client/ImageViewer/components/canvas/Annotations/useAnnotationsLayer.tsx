@@ -6,7 +6,8 @@ import {
   EditableGeoJsonLayer,
   ViewMode,
 } from "@deck.gl-community/editable-layers";
-import type { Feature, FeatureCollection } from "geojson";
+import type { SimpleFeatureCollection } from "@deck.gl-community/editable-layers";
+import type { Feature } from "geojson";
 import { useMemo } from "react";
 
 import { ClickOrDragPointMode } from "./clickOrDragPointMode";
@@ -156,7 +157,7 @@ export const useAnnotationsLayer = (
     const shownFeatures = excludeFeatureId
       ? features.filter((f) => f.id !== excludeFeatureId)
       : features;
-    const data: FeatureCollection = { type: "FeatureCollection", features: shownFeatures };
+    const data: SimpleFeatureCollection = { type: "FeatureCollection", features: shownFeatures };
     const ownView = activeSetId ? annotationView[activeSetId] : undefined;
     const ownHidden = new Set(ownView?.hiddenClasses ?? []);
     const isHidden = (f: AnnotationFeature) => ownHidden.has(classNameOf(f));

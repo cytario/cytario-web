@@ -1,7 +1,6 @@
 import {
   DrawPointMode,
   type ClickEvent,
-  type FeatureCollection,
   type ModeProps,
   type Position,
   type SimpleFeatureCollection,
@@ -21,7 +20,7 @@ export class ClickOrDragPointMode extends DrawPointMode {
     event.cancelPan();
   }
 
-  handleStopDragging(event: StopDraggingEvent, props: ModeProps<FeatureCollection>) {
+  handleStopDragging(event: StopDraggingEvent, props: ModeProps<SimpleFeatureCollection>) {
     this.lastDragEndAt = Date.now();
     this.addPoint(event.mapCoords, props);
   }
@@ -31,7 +30,7 @@ export class ClickOrDragPointMode extends DrawPointMode {
     super.handleClick(event, props);
   }
 
-  private addPoint(coordinates: Position, props: ModeProps<FeatureCollection>) {
+  private addPoint(coordinates: Position, props: ModeProps<SimpleFeatureCollection>) {
     const geometry = { type: "Point" as const, coordinates };
     props.onEdit(this.getAddFeatureAction(geometry, props.data as SimpleFeatureCollection));
   }

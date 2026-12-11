@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # In-tree image build. Uses the same `cytario-web` CLI (build, then
 # start) that downstream consumers run. Builder stages are pinned to
@@ -8,7 +8,7 @@
 #
 # -- deps stage: install npm dependencies -------
 #
-FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS deps
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS deps
 ENV HUSKY=0
 
 WORKDIR /app
@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 #
 # -- build stage: compile the app ---------------
 #
-FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
 ENV HUSKY=0
 
 WORKDIR /app
@@ -43,7 +43,7 @@ RUN npm run build:server
 # Prisma schema engine binary for migrate deploy) is installed here and
 # copied in.
 #
-FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS prod-deps
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS prod-deps
 ENV HUSKY=0
 
 WORKDIR /app
@@ -57,12 +57,12 @@ RUN --mount=type=cache,target=/root/.npm \
 
 #
 # -- runtime stage: distroless production image ----
-# Ships Node 24.22.1 (the debian12 variant is stranded on 24.14.0);
+# Ships Node 24.24.0 (the debian12 variant is stranded on 24.14.0);
 # its libssl3 covers the Prisma engine, no apt layer required.
 # Runs as the nonroot user (UID 65532) — the server writes nothing to
 # the filesystem at runtime (sessions in Redis, data in Postgres).
 #
-FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:8beef58914f2d015cc01f24e8b004761363b7613163049cb7b751eb475cfe5a7
+FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe
 
 WORKDIR /app
 COPY package.json package-lock.json prisma.config.ts ./

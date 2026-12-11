@@ -3,7 +3,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 
-import { GENERATED_PATH, generatePluginsModule, parseCytarioPluginsEnv } from "../bin-src/codegen";
+import {
+  GENERATED_PATH,
+  generatePluginsModule,
+  parseCytarioPluginsEnv,
+} from "../bin-src/codegen.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
