@@ -76,6 +76,14 @@ const WRITE_CONCURRENCY = 16;
  */
 const MAX_IN_FLIGHT_REQUESTS = 48;
 /**
+ * Budget for the session-shared validation HEAD. It carries no caller
+ * signal and every range read of the object awaits it, so an unbounded
+ * hang would wedge the object's whole tile pipeline without an error —
+ * the request is issued but nothing settles. Expiry takes the cold path
+ * (validation is retryable on a later read) instead of waiting forever.
+ */
+export const ETAG_HEAD_TIMEOUT_MS = 15_000;
+/**
  * Backlog limit: queued entries beyond this are dropped (best-effort cache).
  * A cold slide open queues several hundred small tile writes in a burst; the
  * cap must sit above that so an ordinary load never drops, while still
@@ -127,12 +135,16 @@ export class CachedSignedFetchFactory {
    * but starting every queued put maximizes what Cache Storage completes.
    */
   private readonly onPageHide = () => this.drainQueueForUnload();
+  /** Test seam for the validation HEAD budget — production uses the constant. */
+  private readonly etagHeadTimeoutMs: number;
 
   constructor(
     scope: { userId: string; organization: string },
     dependencies?: ConstructorParameters<typeof RangeCachePartition>[1],
+    etagHeadTimeoutMs: number = ETAG_HEAD_TIMEOUT_MS,
   ) {
     this.partition = rangeCachePartition(scope, dependencies);
+    this.etagHeadTimeoutMs = etagHeadTimeoutMs;
     if (typeof window !== "undefined") {
       window.addEventListener("pagehide", this.onPageHide);
     }
@@ -226,10 +238,18 @@ export class CachedSignedFetchFactory {
     const etag = await this.resolveEtag(signedFetch, url);
     if (init?.signal?.aborted) throw abortError();
     if (etag) {
-      const cached = await this.partition.read(url, etag, range.start, range.end);
+      // The cache lookup holds a throttle slot; a wedged IndexedDB/Cache
+      // Storage read would park every read of the object with no error
+      // and no request ever issued — the same zero-fetch signature a
+      // hung validation HEAD produces. Bounded the same way: on expiry the
+      // read takes the network path instead of waiting forever.
+      const cached = await this.withBudget(
+        () => this.partition.read(url, etag, range.start, range.end),
+        undefined,
+      );
       if (init?.signal?.aborted) throw abortError();
       if (cached) {
-        const size = await this.partition.getObjectSize(url);
+        const size = await this.withBudget(() => this.partition.getObjectSize(url), undefined);
         return syntheticRangeResponse(etag, range.start, cached, size);
       }
     }
@@ -384,10 +404,18 @@ export class CachedSignedFetchFactory {
     signedFetch: SignedFetch,
     url: string,
   ): Promise<{ headRan: boolean; etag: string | null }> {
-    const stored = await this.partition.getEtag(url);
+    // The stored-ETag lookup is an IndexedDB read the whole session shares;
+    // a wedged one parks every read of the object behind it. An undefined
+    // outcome is exactly the never-opened case: no validation, cold path.
+    const stored = await this.withBudget(() => this.partition.getEtag(url), undefined);
     if (!stored) return { headRan: false, etag: null };
 
-    const head = await signedFetch(url, { method: "HEAD" }).catch(() => null);
+    // The HEAD is shared by the whole session and observed by no caller
+    // signal, so it alone bounds itself: on expiry the object takes the
+    // cold path and the resolution is dropped (retryable), never pinned
+    // — a wedged validation would hold every read of the object forever.
+    const head = await this.fetchHead(signedFetch, url);
+    if (head === "expired") return { headRan: false, etag: null };
     const headEtag = head?.ok ? head.headers.get("ETag") : null;
     const contentLength = head?.headers.get("Content-Length") ?? null;
     const headSize = contentLength !== null ? Number(contentLength) : undefined;
@@ -402,6 +430,45 @@ export class CachedSignedFetchFactory {
     // An unverifiable HEAD (opaque response, missing ETag) must not serve
     // possibly-stale bytes: this session takes the cold path for the object.
     return { headRan: true, etag: null };
+  }
+
+  /** One HEAD, bounded: resolves null on any failure, "expired" on timeout. */
+  private async fetchHead(
+    signedFetch: SignedFetch,
+    url: string,
+  ): Promise<Response | null | "expired"> {
+    const controller = new AbortController();
+    // The budget races the transport as well as aborting it: a hang below
+    // fetch (a wedged promise chain) never observes the signal, so the
+    // expiry must settle the validation on its own.
+    let budget: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<"expired">((resolve) => {
+      budget = setTimeout(() => {
+        controller.abort();
+        resolve("expired");
+      }, this.etagHeadTimeoutMs);
+    });
+    const head = signedFetch(url, { method: "HEAD", signal: controller.signal }).catch(() => null);
+    const outcome = await Promise.race([head, expired]);
+    if (budget !== undefined) clearTimeout(budget);
+    return outcome;
+  }
+
+  /**
+   * Runs a cache-layer lookup under the same budget as the validation HEAD.
+   * The lookup has no signal to abort (IndexedDB and Cache Storage offer
+   * none), so an expired lookup resolves the `fallback` instead — the
+   * caller treats it as an empty outcome and takes its uncached path, never
+   * waiting forever on storage that wedged.
+   */
+  private async withBudget<T>(lookup: () => Promise<T>, fallback: T): Promise<T> {
+    let budget: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<T>((resolve) => {
+      budget = setTimeout(() => resolve(fallback), this.etagHeadTimeoutMs);
+    });
+    const outcome = await Promise.race([lookup(), expired]);
+    if (budget !== undefined) clearTimeout(budget);
+    return outcome;
   }
 }
 
