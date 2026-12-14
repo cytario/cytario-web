@@ -5,6 +5,7 @@ import { useCallback, useEffect } from "react";
 import { ImageContainer } from "./ImageContainer";
 import { ActiveViewStatePreview } from "./Measurements/ActiveViewStatePreview";
 import { calculateViewStateToFit } from "./Measurements/calculateViewStateToFit";
+import { useDeckContextLoss } from "./useDeckContextLoss";
 import { useView } from "./useView";
 import { useViewerLayers } from "./useViewerLayers";
 import { registerDecoders } from "../../state/decoders/registerDecoders";
@@ -44,6 +45,9 @@ const ImagePreviewInner = ({ viewPort, isInteractive }: ViewProps) => {
 
   const view = useView(viewPort);
 
+  const { handleDeckError, containerRef: contextLossContainerRef } =
+    useDeckContextLoss("image preview");
+
   const activeImagePanelId = useViewerStore(select.activeImagePanelId);
   // Read-only: annotations render in the preview but are not editable.
   const { layers, effects, layerFilter } = useViewerLayers(activeImagePanelId, false);
@@ -66,21 +70,24 @@ const ImagePreviewInner = ({ viewPort, isInteractive }: ViewProps) => {
   }
 
   return (
-    <DeckGL
-      // Distinct canvas id: without it the preview deck duplicates the main
-      // canvas's default "deckgl-overlay" id, making that id ambiguous in the
-      // DOM and in e2e selectors.
-      id="image-preview-canvas"
-      width={viewPort.width}
-      height={viewPort.height}
-      views={[view]}
-      layers={layers}
-      effects={effects}
-      layerFilter={layerFilter}
-      viewState={{ detail: viewStatePreview }}
-      onClick={setViewState}
-      onDrag={setViewState}
-    />
+    <div ref={contextLossContainerRef}>
+      <DeckGL
+        // Distinct canvas id: without it the preview deck duplicates the main
+        // canvas's default "deckgl-overlay" id, making that id ambiguous in the
+        // DOM and in e2e selectors.
+        id="image-preview-canvas"
+        width={viewPort.width}
+        height={viewPort.height}
+        views={[view]}
+        layers={layers}
+        effects={effects}
+        layerFilter={layerFilter}
+        viewState={{ detail: viewStatePreview }}
+        onError={handleDeckError}
+        onClick={setViewState}
+        onDrag={setViewState}
+      />
+    </div>
   );
 };
 

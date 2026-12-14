@@ -1,3 +1,4 @@
+import { ToastProvider } from "@cytario/design";
 import { act, render } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -27,20 +28,25 @@ vi.mock("@deck.gl/react", async () => {
   // React 19 passes `ref` as a regular prop to function components.
   function MockDeckGL({
     onAfterRender,
+    onError,
     ref,
     ...deckProps
   }: {
     onAfterRender?: () => void;
+    onError?: (error: Error) => void;
     ref?: React.Ref<unknown>;
     [key: string]: unknown;
   }) {
     React.useImperativeHandle(ref, () => ({ deck: fakeDeck() }));
     deckRender(deckProps);
     afterRender(onAfterRender);
+    onErrorProp.current = onError;
     return React.createElement("div", { "data-testid": "deckgl" });
   }
   return { default: MockDeckGL };
 });
+
+const onErrorProp = { current: undefined as ((error: Error) => void) | undefined };
 
 const layerInstances: { isLoaded: boolean }[] = [];
 
@@ -83,22 +89,34 @@ const fakeDeck = () => ({
   layerManager: { getLayers: () => tiledLayers },
 });
 
-/** The tiled layer deck holds, as the deck reports it. `layers` per tile are the
- *  tile sublayers that actually draw the pixels. */
+/** The tiled layers deck holds, as the deck reports it. `layers` per tile are
+ *  the tile sublayers that actually draw the pixels. A tile carries `content`
+ *  while its read delivered something; `content: null` models deck's terminal
+ *  semantics — a null read stays loaded with no sublayers ever, while content
+ *  present with no sublayers yet is a transient mid-build. */
 let tiledLayers: { state: { tileset: unknown } }[] = [];
 
-const tilesetWith = (tileCount: number, builtPerTile = 1, loaded = true) => [
+const tile = ({ built, contentNull }: { built: boolean; contentNull?: boolean }) => ({
+  content: contentNull ? null : {},
+  layers: built && !contentNull ? [{}] : [],
+});
+
+const tilesetWith = (tileCount: number, builtPerTile = 1, loaded = true, contentNull = false) => [
   {
     state: {
       tileset: {
         isLoaded: loaded,
-        selectedTiles: Array.from({ length: tileCount }, () => ({
-          layers: Array.from({ length: builtPerTile }, () => ({})),
-        })),
+        selectedTiles: Array.from({ length: tileCount }, () =>
+          tile({ built: builtPerTile > 0, contentNull }),
+        ),
       },
     },
   },
 ];
+
+/** A tileset whose every selected tile resolved null: loaded, selected,
+ *  terminal — no sublayer will ever be built from any of them. */
+const nullTilesetWith = (tileCount: number) => tilesetWith(tileCount, 0, true, true);
 
 type DeckProps = { layers: unknown[] };
 
@@ -108,14 +126,16 @@ const renderDeck = (imagePanelId = 0) => {
   const onSettled = vi.fn();
   const onFailed = vi.fn();
   const view = render(
-    <CaptureDeck
-      imagePanelId={imagePanelId}
-      viewState={viewState}
-      width={320}
-      height={240}
-      onSettled={onSettled}
-      onFailed={onFailed}
-    />,
+    <ToastProvider>
+      <CaptureDeck
+        imagePanelId={imagePanelId}
+        viewState={viewState}
+        width={320}
+        height={240}
+        onSettled={onSettled}
+        onFailed={onFailed}
+      />
+    </ToastProvider>,
   );
   return { view, onSettled, onFailed };
 };
@@ -138,6 +158,7 @@ beforeEach(() => {
   observer = undefined;
   layerInstances.length = 0;
   tiledLayers = [];
+  onErrorProp.current = undefined;
 });
 
 describe("CaptureDeck readiness", () => {
@@ -340,5 +361,118 @@ describe("CaptureDeck readiness", () => {
 
     expect(onFailed).not.toHaveBeenCalled();
     expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  test("fails within frames when every selected tile resolved no content", async () => {
+    const { onSettled, onFailed } = renderDeck();
+    await mountLayers();
+
+    // The tileset finished and selected tiles, but every read aborted or
+    // came back empty (content null), so no sublayer will ever be built — a
+    // terminal state an earlier gate parked on forever. It must fail within a
+    // few frames, not wait for the run timeout.
+    tiledLayers = nullTilesetWith(9);
+    drawFrame();
+    drawFrame();
+    drawFrame();
+
+    expect(onFailed).toHaveBeenCalledTimes(1);
+    expect(onFailed.mock.calls[0][0]).toMatch(/could not be rendered/i);
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  test("does not fail while selected tiles merely have no sublayers yet", async () => {
+    const { onSettled, onFailed } = renderDeck();
+    await mountLayers();
+
+    // Content present but nothing built is a mid-build moment, not a terminal
+    // one — failing here cut real captures off during ordinary tile building.
+    // Two frames of it stay pending; it is not a verdict, good or bad.
+    tiledLayers = [tilesetWith(9, 0)[0]];
+    drawFrame();
+    drawFrame();
+
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  test("does not fail a composition whose null tiles sit beside delivered ones", async () => {
+    const { onSettled, onFailed } = renderDeck();
+    await mountLayers();
+
+    // Channels delivered; the overlay's reads all resolved null. Something
+    // drew, so the composite renders and settles — null tiles beside built
+    // ones are the overlay's own emptiness, not the capture's failure.
+    tiledLayers = [...tilesetWith(6), ...nullTilesetWith(4)];
+    drawFrame();
+    drawFrame();
+
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not fail the all-null verdict while any tileset is still loading", async () => {
+    const { onSettled, onFailed } = renderDeck();
+    await mountLayers();
+
+    // One tileset null, the overlay still loading and able to deliver: no
+    // terminal verdict until every tileset has finished.
+    tiledLayers = [...nullTilesetWith(4), ...tilesetWith(6, 1, false)];
+    drawFrame();
+    drawFrame();
+
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  test("a null tileset whose peer layer settles leaves the capture on the delivering one", async () => {
+    const { onSettled, onFailed } = renderDeck();
+    await mountLayers();
+
+    tiledLayers = [...nullTilesetWith(4), ...tilesetWith(6, 1, false)];
+    drawFrame();
+    tiledLayers = [...nullTilesetWith(4), ...tilesetWith(6)];
+    drawFrame();
+
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  test("fails the capture when deck reports a graphics error", async () => {
+    const { onSettled, onFailed } = renderDeck();
+    await mountLayers();
+
+    act(() => onErrorProp.current?.(new Error("device creation failed")));
+
+    expect(onFailed).toHaveBeenCalledTimes(1);
+    expect(onFailed.mock.calls[0][0]).toMatch(/graphics context/i);
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  test("a webglcontextlost event on the deck container fails the capture", async () => {
+    const { onSettled, onFailed, view } = renderDeck();
+    await mountLayers();
+
+    // The DOM event is the only context-loss signal once luma's redraw loop
+    // early-returns on a lost device — wired as a capturing listener on the
+    // deck's container.
+    const container = view.container.firstElementChild as HTMLElement;
+    act(() => {
+      container.dispatchEvent(new Event("webglcontextlost", { bubbles: true }));
+    });
+
+    expect(onFailed).toHaveBeenCalledTimes(1);
+    expect(onFailed.mock.calls[0][0]).toMatch(/graphics context/i);
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  test("the capture's context loss is recorded for run-time forensics", async () => {
+    renderDeck();
+    await mountLayers();
+
+    act(() => onErrorProp.current?.(new Error("device creation failed")));
+
+    const recorded = (window as unknown as { __ctxLost?: Record<string, string[]> }).__ctxLost;
+    expect(recorded?.["capture deck"]).toBeDefined();
   });
 });

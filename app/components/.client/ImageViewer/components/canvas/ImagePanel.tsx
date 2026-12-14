@@ -14,6 +14,7 @@ import { Crosshair } from "./Measurements/Crosshair";
 import { Measurements } from "./Measurements/Measurements";
 import { SlideCarrier } from "./Measurements/SlideCarrier";
 import { TileLoaderIndicator } from "./TileLoaderIndicator";
+import { useDeckContextLoss } from "./useDeckContextLoss";
 import { useView } from "./useView";
 import { useViewerStore } from "../../state/store/core/ViewerStoreContext";
 import { select } from "../../state/store/selectors";
@@ -48,6 +49,11 @@ const ImagePanelInner = ({
   const popupOpenHere = useViewerStore((s) => s.popup?.panelId === imagePanelId);
 
   const view = useView({ width, height });
+
+  // Context loss here leaves the panel unresponsive with no in-app recovery
+  // path: it must surface, not freeze the canvas silently.
+  const { handleDeckError, containerRef: contextLossContainerRef } =
+    useDeckContextLoss("image panel");
 
   const { layers, effects, layerFilter, deckRef, onHover, getCursor, buildContent } =
     useCompositeHover(imagePanelId, isActivePanel);
@@ -104,7 +110,11 @@ const ImagePanelInner = ({
 
   return (
     <>
-      <div className="contents" onContextMenuCapture={onCanvasContextMenu}>
+      <div
+        className="contents"
+        onContextMenuCapture={onCanvasContextMenu}
+        ref={contextLossContainerRef}
+      >
         <DeckGL
           ref={deckRef}
           width={width}
@@ -119,6 +129,7 @@ const ImagePanelInner = ({
           onHover={onHover}
           onClick={onCanvasClick}
           onInteractionStateChange={handleInteractionStateChange}
+          onError={handleDeckError}
           _pickable={true}
           controller={true}
         />

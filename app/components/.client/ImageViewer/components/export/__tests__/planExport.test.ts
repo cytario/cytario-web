@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { createViewerStore } from "../../../state/store/createViewerStore";
-import { planExport, legendForPanel } from "../planExport";
+import { planExport, legendForPanel, RENDER_TIMEOUT_MS } from "../planExport";
 
 const seedStore = () => {
   const store = createViewerStore("conn-1/images/slide.ome.tif", "user-a");
@@ -238,5 +238,14 @@ describe("planExport", () => {
     store.setState({ imagePanels: [0, 0], imagePanelIndex: 1 });
     const plan = planExport({ store, preset: QUICK_SHARE, limits: LIMITS });
     expect(plan.imagePanelId).toBe(1);
+  });
+});
+
+describe("render timeout budget", () => {
+  test("the machinery timeout stays below the e2e download-wait budget", () => {
+    // The e2e download wait is 120 s: a wedged capture must fire its own
+    // error before the run is abandoned, or the failure can never say what
+    // went wrong. 90 s leaves cold-WSI tile traffic its tens of seconds.
+    expect(RENDER_TIMEOUT_MS).toBeLessThan(120_000);
   });
 });

@@ -10,9 +10,11 @@ import { geometriesBounds } from "../annotations/flyToFeature";
 /** How long a run may wait for the capture deck to settle before failing.
  * The capture renders at the output's own resolution — usually finer than the
  * on-screen view — so on a cold WSI every tile of that level is a fresh S3
- * fetch the live panel never warmed. Tens of seconds of tile traffic is
- * normal there; 30 s cut real scans off mid-load. */
-export const RENDER_TIMEOUT_MS = 180_000;
+ * fetch the live panel never warmed; tens of seconds of tile traffic is
+ * normal there, and 30 s cut real scans off mid-load. It must stay strictly
+ * below the wait budget an automated run gives the run action, so a wedged
+ * capture always reports its own error before the run is abandoned. */
+export const RENDER_TIMEOUT_MS = 90_000;
 
 /** Everything the capture run needs, resolved once at click time — a pure
  * derivation from the store, no mounting. The deck that renders the plan is

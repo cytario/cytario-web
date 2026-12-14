@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 
 import { scalePixelSizes } from "./scalePixelSizes";
 import type { ViewState } from "../../state/store/types";
+import { useDeckContextLoss } from "../canvas/useDeckContextLoss";
 import { useView } from "../canvas/useView";
 import { useViewerLayers } from "../canvas/useViewerLayers";
 
@@ -20,13 +21,17 @@ export interface CaptureDeckProps {
   pixelScale?: number;
   /** Called once the framed extent has rendered with no failed tiles. */
   onSettled: (canvas: HTMLCanvasElement) => void;
-  /** Called when the framed extent cannot render — nothing was selected, or a
-   *  tile failed. A capture that renders nothing must not be delivered. */
+  /** Called when the framed extent cannot render — nothing was selected, a
+   *  tile failed, or the graphics context was lost. A capture that renders
+   *  nothing must not be delivered. */
   onFailed: (message: string) => void;
   /** One annotation feature id to leave out — the region being exported must
    *  not draw its own boundary onto the capture. */
   excludeAnnotationId?: string | null;
 }
+
+const CONTEXT_LOSS_MESSAGE =
+  "The 3D graphics context for the capture was lost, so the capture could not be rendered.";
 
 const HIDDEN_STYLE: CSSProperties = {
   position: "fixed",
@@ -40,25 +45,21 @@ const HIDDEN_STYLE: CSSProperties = {
 /** The tileset plus deck's built tile sublayers. `isLoaded` alone is not
  *  enough: a warm tile cache makes the tileset report loaded on the very first
  *  frame, before any tile sublayer exists, and settling there copies a canvas
- *  nothing was drawn into. `tile.layers` are those sublayers. */
+ *  nothing was drawn into. `tile.layers` are those sublayers; `tile.content`
+ *  distinguishes a tile whose read resolved null (terminal — no sublayer will
+ *  ever be built from it) from one whose sublayers simply have not been built
+ *  yet (transient). */
 interface TileTileset {
   isLoaded?: boolean;
-  selectedTiles?: { layers?: unknown[] | null }[];
+  selectedTiles?: { content?: unknown; layers?: unknown[] | null }[] | null;
 }
 
-/** Whether every selected tile of the framed extent has been built and loaded. */
-const tilesRendered = (tileset: TileTileset | undefined): number => {
-  const tiles = tileset?.selectedTiles ?? [];
-  if (!tileset?.isLoaded || tiles.length === 0) return 0;
-  const built = tiles.filter((t) => Array.isArray(t.layers) && t.layers.length > 0).length;
-  return built === tiles.length ? tiles.length : 0;
-};
+const tileHasSublayers = (tile: { layers?: unknown[] | null }): boolean =>
+  Array.isArray(tile.layers) && tile.layers.length > 0;
 
-/** The tileset finished and selected nothing: the framed extent holds no image.
- *  Distinct from "selected, still loading" — conflating the two failed a capture
- *  on its very first frame. */
-const selectedNothing = (tileset: TileTileset | undefined): boolean =>
-  Boolean(tileset?.isLoaded) && (tileset?.selectedTiles?.length ?? 0) === 0;
+/** A tile whose read resolved null: deck counts it loaded, but no sublayer
+ *  will ever be built from it — the request is over, not pending. */
+const tileIsTerminalNull = (tile: { content?: unknown }): boolean => tile.content === null;
 
 type DeckLayer = { state?: { tileset?: TileTileset } };
 
@@ -73,23 +74,46 @@ type DeckLike = {
  *  checked only for the first tileset it found, which is the channels layer.
  *  An overlay that selected nothing is that overlay's own emptiness (a tile
  *  grid narrower than the slide), never the capture's: the off-slide failure
- *  stays reserved for a composition where NO finished tileset selected anything. */
-const allTilesetsRendered = (layers: DeckLayer[]): { ready: boolean; empty: boolean } => {
+ *  stays reserved for a composition where NO finished tileset selected anything,
+ *  and the unrenderable failure for one where nothing can ever be built. */
+const allTilesetsRendered = (
+  layers: DeckLayer[],
+): { ready: boolean; empty: boolean; dead: boolean } => {
   const tilesets = layers
     .map((layer) => layer.state?.tileset)
     .filter((tileset): tileset is TileTileset => tileset !== undefined);
-  if (tilesets.length === 0) return { ready: false, empty: false };
-  const finished = tilesets.filter((tileset) => tileset.isLoaded === true);
-  const selectedAnything = finished.some((tileset) => tilesRendered(tileset) > 0);
+  if (tilesets.length === 0) return { ready: false, empty: false, dead: false };
+  const allFinished = tilesets.every((tileset) => tileset.isLoaded === true);
+  const anyTileSelected = tilesets.some((tileset) => (tileset.selectedTiles?.length ?? 0) > 0);
+  const anyTileBuilt = tilesets.some((tileset) =>
+    (tileset.selectedTiles ?? []).some(tileHasSublayers),
+  );
+  // Any selected tile anywhere holds read content: sublayers can still be
+  // built from it, at deck's own pace — content present with no sublayers
+  // yet is the ordinary mid-build moment, not a verdict.
+  const anyTileHasContent = tilesets.some((tileset) =>
+    (tileset.selectedTiles ?? []).some((tile) => !tileIsTerminalNull(tile)),
+  );
+  // Settled for its own account: every selected tile either drew or resolved
+  // null — nothing more can come from this tileset. A tileset that selected
+  // nothing is settled by definition.
+  const settled = (tileset: TileTileset): boolean =>
+    (tileset.selectedTiles ?? []).every(
+      (tile) => tileHasSublayers(tile) || tileIsTerminalNull(tile),
+    );
   return {
-    // A tileset that finished and selected nothing has nothing to draw and
-    // gates nothing (an overlay grid narrower than the slide); one still
-    // loading, or loaded but without built sublayers, keeps the capture
-    // waiting — settling past it would read a canvas it never drew into.
-    ready: tilesets.every((tileset) => selectedNothing(tileset) || tilesRendered(tileset) > 0),
+    // Settle only when every tile-bearing layer has nothing left to build and
+    // something somewhere drew — a composite nobody drew into cannot be
+    // delivered, whatever the individual tilesets' states.
+    ready: allFinished && anyTileBuilt && tilesets.every(settled),
     // The off-slide verdict needs the whole composition settled on emptiness:
     // every tileset finished, and none of them selected a single tile.
-    empty: finished.length === tilesets.length && finished.length > 0 && !selectedAnything,
+    empty: allFinished && tilesets.length > 0 && !anyTileSelected,
+    // Terminal unrenderable: every tileset finished, some tile was selected,
+    // nothing was built, and no selected tile holds content — every read
+    // resolved null, so no pixel of the framed extent can ever arrive.
+    // Parking here is the silent hang; the capture must fail within frames.
+    dead: allFinished && anyTileSelected && !anyTileBuilt && !anyTileHasContent,
   };
 };
 
@@ -107,7 +131,9 @@ const allTilesetsRendered = (layers: DeckLayer[]): { ready: boolean; empty: bool
  * and the overlays drawn onto them. `isLoaded` alone is not enough — a fresh
  * tileset with no built sublayers, or one whose selection is empty, reports
  * loaded too, and settling there copies a canvas that was never drawn into. An
- * empty selection fails the capture instead.
+ * empty selection fails the capture instead, as does a selection whose every
+ * tile resolved nothing, and a graphics-context loss — every terminal state
+ * reaches `onFailed`; nothing waits forever.
  *
  * The capture never reads the viewer's loading counters: they are a cosmetic
  * indicator (see `useTilesLoading`), they are written by both this deck and
@@ -128,6 +154,23 @@ export const CaptureDeck = ({
   const settledRef = useRef(false);
   const failedRef = useRef(false);
   const [failedTile, setFailedTile] = useState<string | null>(null);
+
+  const fail = useCallback(
+    (message: string) => {
+      if (settledRef.current || failedRef.current) return;
+      failedRef.current = true;
+      onFailed(message);
+    },
+    [onFailed],
+  );
+
+  // A lost or uncreatable graphics context fails the capture too — luma's
+  // redraw loop early-returns on a lost device without drawing another tile,
+  // so without this the run parks `!ready` forever.
+  const { handleDeckError, containerRef: contextLossContainerRef } = useDeckContextLoss(
+    "capture deck",
+    useCallback(() => fail(CONTEXT_LOSS_MESSAGE), [fail]),
+  );
 
   // Stable identity: the observer reaches the layer's props, and a new object
   // per render would rebuild the layer and re-trigger its tile requests.
@@ -181,7 +224,7 @@ export const CaptureDeck = ({
 
     const deck = (deckRef.current?.deck ?? null) as DeckLike | null;
     const layers = deck?.layerManager?.getLayers?.() ?? [];
-    const { ready, empty } = allTilesetsRendered(layers);
+    const { ready, empty, dead } = allTilesetsRendered(layers);
 
     // No tileset selected anything for the framed extent — the region lies
     // off the scanned data. That is a machinery fact. It is distinct from a
@@ -190,6 +233,15 @@ export const CaptureDeck = ({
     if (empty) {
       failedRef.current = true;
       onFailed("The selected area lies outside the scanned region, so there is nothing to export.");
+      return;
+    }
+    // Every tileset finished, some selected tiles, but no sublayer was ever
+    // built: every read aborted or came back empty. Terminal — nothing more
+    // can arrive, so waiting would park the capture forever.
+    if (dead) {
+      fail(
+        "The image data for the selected area could not be rendered, so the capture was aborted.",
+      );
       return;
     }
     // Otherwise some layer's tiles are still loading: keep the frames coming.
@@ -203,10 +255,10 @@ export const CaptureDeck = ({
     }
     settledRef.current = true;
     onSettled(canvas);
-  }, [onFailed, onSettled]);
+  }, [fail, onFailed, onSettled]);
 
   return (
-    <div style={HIDDEN_STYLE} aria-hidden>
+    <div ref={contextLossContainerRef} style={HIDDEN_STYLE} aria-hidden>
       <DeckGL
         ref={deckRef}
         // Distinct canvas id: without it the capture deck duplicates the
@@ -222,6 +274,7 @@ export const CaptureDeck = ({
         viewState={{ detail: viewState }}
         useDevicePixels={1}
         controller={false}
+        onError={handleDeckError}
         onAfterRender={handleAfterRender}
         getCursor={() => "default"}
       />
