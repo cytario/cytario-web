@@ -127,7 +127,7 @@ const STATIC_FILE_TYPES: FileTypeEntry[] = [
   },
   {
     pattern: /\.zip$/i,
-    type: "ZIP",
+    type: "ZIP (archive)",
     label: "ZIP (archive)",
     icon: "Archive",
     category: "archive",

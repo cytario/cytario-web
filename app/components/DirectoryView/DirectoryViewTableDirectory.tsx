@@ -42,6 +42,7 @@ export const fileColumns: ColumnConfig[] = [
       { label: "PNG", value: "PNG" },
       { label: "Parquet", value: "Parquet" },
       { label: "TIFF", value: "TIFF" },
+      { label: "ZIP (archive)", value: "ZIP (archive)" },
       { label: "Unknown", value: "Unknown" },
     ],
     filterRender: (option) => <Badge>{option.value}</Badge>,

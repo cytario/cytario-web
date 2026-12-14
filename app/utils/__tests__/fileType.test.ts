@@ -176,8 +176,8 @@ describe("query-string and fragment handling", () => {
 
 describe("archive category", () => {
   test("identifies ZIP archives with the archive category and ZIP label", () => {
-    expect(getFileType("results-bundle.zip")).toBe("ZIP");
-    expect(getFileType("RESULTS-BUNDLE.ZIP")).toBe("ZIP");
+    expect(getFileType("results-bundle.zip")).toBe("ZIP (archive)");
+    expect(getFileType("RESULTS-BUNDLE.ZIP")).toBe("ZIP (archive)");
     expect(getFileCategory("results-bundle.zip")).toBe("archive");
     expect(getFileCategory("results-bundle.zip?sig=abc")).toBe("archive");
     expect(getFileTypeEntry("results-bundle.zip")?.label).toBe("ZIP (archive)");
