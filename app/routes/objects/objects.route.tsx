@@ -60,6 +60,12 @@ const HtmlViewer = lazy(() =>
   })),
 );
 
+const ZipBrowser = lazy(() =>
+  import("~/components/ZipBrowser/ZipBrowser").then((module) => ({
+    default: module.ZipBrowser,
+  })),
+);
+
 /** One tile-source block: the TIFF header sits at the object's first bytes. */
 const HEADER_PREFETCH_BYTES = 64 * 1024;
 
@@ -324,6 +330,23 @@ export default function ObjectsRoute() {
         <ClientOnly>
           <Suspense fallback={<LoaderView label="Loading viewer…" />}>
             <PdfViewer key={resourceId} resourceId={resourceId} signedFetch={signedFetch} />
+          </Suspense>
+        </ClientOnly>
+      );
+    }
+
+    if (category === "archive") {
+      const signedFetch = createSignedFetch(
+        liveCredentials(connectionId),
+        signingRegion,
+        connectionId,
+      );
+      const wrappedSignedFetch = wrapLoadFetch ? wrapLoadFetch(signedFetch) : signedFetch;
+
+      return (
+        <ClientOnly>
+          <Suspense fallback={<LoaderView label="Loading archive…" />}>
+            <ZipBrowser key={resourceId} resourceId={resourceId} signedFetch={wrappedSignedFetch} />
           </Suspense>
         </ClientOnly>
       );

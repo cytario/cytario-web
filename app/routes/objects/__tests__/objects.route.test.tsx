@@ -63,6 +63,10 @@ vi.mock("~/components/HtmlViewer/HtmlViewer", () => ({
   HtmlViewer: () => <div data-testid="html-viewer"></div>,
 }));
 
+vi.mock("~/components/ZipBrowser/ZipBrowser", () => ({
+  ZipBrowser: () => <div data-testid="zip-browser"></div>,
+}));
+
 vi.mock("~/components/TextEditor/TextEditor", () => ({
   TextEditor: () => <div data-testid="text-editor"></div>,
 }));
@@ -461,6 +465,18 @@ describe("Bucket Route", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("text-editor")).toBeInTheDocument();
+    });
+  });
+
+  test("renders the ZipBrowser for a .zip archive", async () => {
+    seedConnection("aws-test-bucket");
+    const StubZip = stubSingleFile("test/path/to/results-bundle.zip");
+    render(
+      <StubZip initialEntries={["/connections/aws-test-bucket/test/path/to/results-bundle.zip"]} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("zip-browser")).toBeInTheDocument();
     });
   });
 });
