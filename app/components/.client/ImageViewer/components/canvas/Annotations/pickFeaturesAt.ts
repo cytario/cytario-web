@@ -67,12 +67,29 @@ export const pickFeaturesAt = (deck: Deck, x: number, y: number, state: PickStat
   const routed: RoutedPicks = { picks, channelPicks: [], overlayPicks: [], annotations: [] };
   const seenFeatures = new Set<string>();
 
+  // Each image panel owns one channels composite (MultiscaleImageLayer,
+  // `channels-<panelId>`), and under it sit many pickable sublayers at the same
+  // point — the visible tile-sub-layers of the current level, the best-available
+  // placeholder ancestors, and the background image-sub-layer. Each yields its
+  // own pick, and every one would render a full channels section (all channels'
+  // values). Keep the topmost pick per panel — the most refined tile under the
+  // cursor for that panel; the panel's later picks are the same point at coarser
+  // levels. The panel id is the suffix after the channels hint, which closes
+  // every sublayer id (`Tiled-Image-channels-<panelId>`, `tile-sub-layer-…-…`,
+  // `Background-Image-channels-<panelId>`).
+  const seenChannelsPanels = new Set<string>();
+
   for (const pick of picks) {
     const layerId = pick.layer?.id ?? "";
 
     // Channels — the sublayers are `Tiled-Image-channels-<id>` and
     // `Background-Image-channels-<id>`, both contain `channels-`.
     if (layerId.includes(CHANNELS_ID_HINT)) {
+      const panelId = layerId.slice(
+        layerId.lastIndexOf(CHANNELS_ID_HINT) + CHANNELS_ID_HINT.length,
+      );
+      if (seenChannelsPanels.has(panelId)) continue;
+      seenChannelsPanels.add(panelId);
       routed.channelPicks.push(pick);
       continue;
     }
