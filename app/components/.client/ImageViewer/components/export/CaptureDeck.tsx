@@ -40,23 +40,26 @@ const HIDDEN_STYLE: CSSProperties = {
 /** The tileset plus deck's built tile sublayers. `isLoaded` alone is not
  *  enough: a warm tile cache makes the tileset report loaded on the very first
  *  frame, before any tile sublayer exists, and settling there copies a canvas
- *  nothing was drawn into. `tile.layers` are those sublayers. */
+ *  nothing was drawn into. `tile.layers` are those sublayers; `tile.content`
+ *  distinguishes a tile whose read resolved null (terminal — no sublayer will
+ *  ever be built from it) from one whose sublayers simply have not been built
+ *  yet (transient). */
 interface TileTileset {
   isLoaded?: boolean;
-  selectedTiles?: { layers?: unknown[] | null }[];
+  selectedTiles?: { content?: unknown; layers?: unknown[] | null }[] | null;
 }
 
-/** Whether every selected tile of the framed extent has been built and loaded. */
-const tilesRendered = (tileset: TileTileset | undefined): number => {
-  const tiles = tileset?.selectedTiles ?? [];
-  if (!tileset?.isLoaded || tiles.length === 0) return 0;
-  const built = tiles.filter((t) => Array.isArray(t.layers) && t.layers.length > 0).length;
-  return built === tiles.length ? tiles.length : 0;
-};
+const tileHasSublayers = (tile: { layers?: unknown[] | null }): boolean =>
+  Array.isArray(tile.layers) && tile.layers.length > 0;
 
-/** The tileset finished and selected nothing: the framed extent holds no image.
- *  Distinct from "selected, still loading" — conflating the two failed a capture
- *  on its very first frame. */
+/** A tile whose read resolved null: deck counts it loaded, but no sublayer
+ *  will ever be built from it — the request is over, not pending. A composite
+ *  with no visible channel selects tiles whose reads all resolve null: that is
+ *  a legitimately empty render (every channel turned off), not a pending load
+ *  and not an off-slide region. */
+const tileIsTerminalNull = (tile: { content?: unknown }): boolean => tile.content === null;
+
+/** The tileset finished and selected nothing: the framed extent holds no image. */
 const selectedNothing = (tileset: TileTileset | undefined): boolean =>
   Boolean(tileset?.isLoaded) && (tileset?.selectedTiles?.length ?? 0) === 0;
 
@@ -80,16 +83,26 @@ const allTilesetsRendered = (layers: DeckLayer[]): { ready: boolean; empty: bool
     .filter((tileset): tileset is TileTileset => tileset !== undefined);
   if (tilesets.length === 0) return { ready: false, empty: false };
   const finished = tilesets.filter((tileset) => tileset.isLoaded === true);
-  const selectedAnything = finished.some((tileset) => tilesRendered(tileset) > 0);
+  // A tileset is settled when it finished loading and every selected tile
+  // either drew or resolved null — nothing more can come from it. Content
+  // present but not yet built is the transient mid-build moment.
+  const settled = (tileset: TileTileset): boolean =>
+    tileset.isLoaded === true &&
+    (tileset.selectedTiles ?? []).every(
+      (tile) => tileHasSublayers(tile) || tileIsTerminalNull(tile),
+    );
   return {
-    // A tileset that finished and selected nothing has nothing to draw and
-    // gates nothing (an overlay grid narrower than the slide); one still
-    // loading, or loaded but without built sublayers, keeps the capture
-    // waiting — settling past it would read a canvas it never drew into.
-    ready: tilesets.every((tileset) => selectedNothing(tileset) || tilesRendered(tileset) > 0),
+    // Settling on a tileset whose every tile resolved null copies a blank
+    // canvas — the right export when nothing is visible to draw, and the
+    // completion toast's notes say so. Content present with no sublayers yet
+    // is the ordinary mid-build moment: keep waiting.
+    ready: tilesets.every((tileset) => selectedNothing(tileset) || settled(tileset)),
     // The off-slide verdict needs the whole composition settled on emptiness:
     // every tileset finished, and none of them selected a single tile.
-    empty: finished.length === tilesets.length && finished.length > 0 && !selectedAnything,
+    empty:
+      finished.length === tilesets.length &&
+      finished.length > 0 &&
+      tilesets.every((tileset) => selectedNothing(tileset)),
   };
 };
 
