@@ -18,10 +18,12 @@ import {
   ChannelsStateColumns,
   createDefaultLayersStateEntry,
   detectBrightfieldGroup,
+  LayersStateEntry,
   RGB,
   RGBA,
   Selection,
   ViewerSlice,
+  ViewerStore,
 } from "../types";
 
 export interface ChannelsSlice {
@@ -210,18 +212,33 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
     );
   };
 
+  /** Whether a preset renders an image: at least one of its channels is visible
+   *  and present in the derived channel set. */
+  const rendersImage = (layerState: LayersStateEntry, state: ViewerStore): boolean => {
+    const resolved = resolveChannelsState(state.channels, layerState.channels, state.channelIds);
+    return Object.values(resolved ?? {}).some((config) => config.isVisible);
+  };
+
   /** Panel pointers, view adoption and the blank-preset rescue. */
   const wireViews = (firstChannelKey: string) => {
     const postState = get();
+    // A shared view is adopted read-only and skipped by the blank-preset rescue
+    // below (rewriting it on load would sync to S3 or fork a peer's view), so a
+    // shared view with no visible channel would open a blank canvas the user
+    // cannot fill. Such a view is not adopted: the next candidate, or a fresh
+    // default view, takes the first-visit slot; the empty view stays listed.
+    const adoptable = (layerState: LayersStateEntry) =>
+      layerState.shared && rendersImage(layerState, postState);
     const ownSharedIdx = postState.layersStates.findIndex(
-      (layerState) => layerState.shared && layerState.author === postState.currentUserId,
+      (layerState) => layerState.author === postState.currentUserId && adoptable(layerState),
     );
     const ownIdx = postState.layersStates.findIndex(
-      (layerState) => layerState.author === postState.currentUserId,
+      (layerState) =>
+        layerState.author === postState.currentUserId &&
+        (!layerState.shared || adoptable(layerState)),
     );
     const peerSharedIdx =
-      ownIdx >= 0 ? -1 : postState.layersStates.findIndex((layerState) => layerState.shared);
-
+      ownIdx >= 0 ? -1 : postState.layersStates.findIndex((layerState) => adoptable(layerState));
     set(
       (viewerStore) => {
         let activeImagePanelIndex: number;
@@ -266,13 +283,7 @@ export const createChannelsSlice: ViewerSlice<ChannelsSlice> = (set, get, api) =
     const blankPresetIndices = [...new Set(wired.imagePanels)].filter((presetIndex) => {
       const layerState = wired.layersStates[presetIndex];
       if (!layerState || layerState.shared) return false;
-      // Resolved, so settings for vanished channels do not count as visible.
-      const resolvedChannels = resolveChannelsState(
-        wired.channels,
-        layerState.channels,
-        wired.channelIds,
-      );
-      return !Object.values(resolvedChannels ?? {}).some((config) => config.isVisible);
+      return !rendersImage(layerState, wired);
     });
     if (blankPresetIndices.length === 0) return;
 

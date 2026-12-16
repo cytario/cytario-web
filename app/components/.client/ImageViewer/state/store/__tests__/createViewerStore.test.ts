@@ -1371,6 +1371,73 @@ describe("createViewerStore", () => {
       expect(state.imagePanels[0]).toBe(0);
     });
 
+    test("skips a peer shared view with no visible channels and falls back to a default view", () => {
+      const store = createViewerStore("test-viewer-33c2", "user-self");
+
+      const peerView = createMockLayersState();
+      peerView.author = "other-user";
+      peerView.shared = true;
+      peerView.channels = {
+        Green: { isVisible: false, contrastLimits: [0, 1000], color: [0, 255, 0] },
+      };
+
+      store.setState({
+        imagePanelIndex: -1,
+        metadata: { Pixels: { Channels: [] } } as unknown as Image,
+        loader: [{}] as unknown as Loader,
+        layersStates: [peerView],
+      });
+
+      vi.mocked(getInitialChannelsState).mockReturnValue({
+        channelsState: createMockChannels(),
+        channelIds: ["Red", "Green"],
+        firstChannelKey: "Red",
+      });
+
+      store.getState().initChannelsState();
+
+      const state = store.getState();
+      // Adopting the blank peer view would show an empty canvas with nothing
+      // to turn on — a fresh default view with its first channel enabled is
+      // adopted instead, and the peer view is left unselected.
+      expect(state.layersStates).toHaveLength(2);
+      expect(state.imagePanels[0]).toBe(1);
+      expect(state.layersStates[1].shared).toBeFalsy();
+      expect(state.layersStates[1].author).toBe("user-self");
+      expect(state.layersStates[1].channels.Red?.isVisible).toBe(true);
+    });
+
+    test("skips a peer shared view whose visible channels are not in the derived channel set", () => {
+      const store = createViewerStore("test-viewer-33c3", "user-self");
+
+      const peerView = createMockLayersState();
+      peerView.author = "other-user";
+      peerView.shared = true;
+      peerView.channels = {
+        Vanished: { isVisible: true, contrastLimits: [0, 1000], color: [0, 255, 0] },
+      };
+
+      store.setState({
+        imagePanelIndex: -1,
+        metadata: { Pixels: { Channels: [] } } as unknown as Image,
+        loader: [{}] as unknown as Loader,
+        layersStates: [peerView],
+      });
+
+      vi.mocked(getInitialChannelsState).mockReturnValue({
+        channelsState: createMockChannels(),
+        channelIds: ["Red", "Green"],
+        firstChannelKey: "Red",
+      });
+
+      store.getState().initChannelsState();
+
+      const state = store.getState();
+      expect(state.layersStates).toHaveLength(2);
+      expect(state.imagePanels[0]).toBe(1);
+      expect(state.layersStates[1].channels.Red?.isVisible).toBe(true);
+    });
+
     test("selects the user's own stored shared view on first visit", () => {
       const store = createViewerStore("test-viewer-33e", "user-self");
 

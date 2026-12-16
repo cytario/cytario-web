@@ -93,7 +93,24 @@ const tilesetWith = (tileCount: number, builtPerTile = 1, loaded = true) => [
       tileset: {
         isLoaded: loaded,
         selectedTiles: Array.from({ length: tileCount }, () => ({
+          content: {},
           layers: Array.from({ length: builtPerTile }, () => ({})),
+        })),
+      },
+    },
+  },
+];
+
+/** Every selected tile resolved null content — deck marks those loaded with
+ *  no sublayer ever built, the shape a render with no visible channel takes. */
+const tilesetWithNullContent = (tileCount: number, loaded = true) => [
+  {
+    state: {
+      tileset: {
+        isLoaded: loaded,
+        selectedTiles: Array.from({ length: tileCount }, () => ({
+          content: null,
+          layers: [],
         })),
       },
     },
@@ -193,15 +210,31 @@ describe("CaptureDeck readiness", () => {
   });
 
   test("does not settle while the tiles have no sublayers yet", async () => {
-    const { onSettled } = renderDeck();
+    const { onSettled, onFailed } = renderDeck();
     await mountLayers();
 
     // Tiles loaded but nothing built to draw them: settling here is the blank
-    // export — the canvas holds no tissue.
+    // export — the canvas holds no tissue. Nor is it an off-slide extent: the
+    // tileset did select tiles, so the region is on the scan.
     tiledLayers = tilesetWith(9, 0);
     drawFrame();
 
     expect(onSettled).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  test("does not report an off-slide region when a finished tileset selected tiles whose content resolved null", async () => {
+    const { onSettled, onFailed } = renderDeck();
+    await mountLayers();
+
+    // Every selected tile resolved null (like a render with no visible
+    // channel): tiles exist for the framed extent, so it is not off the scan —
+    // the capture settles on the blank canvas and the toast notes say why.
+    tiledLayers = tilesetWithNullContent(9);
+    drawFrame();
+
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onFailed).not.toHaveBeenCalled();
   });
 
   test("does not deliver from a render that precedes any selected tiles", async () => {
