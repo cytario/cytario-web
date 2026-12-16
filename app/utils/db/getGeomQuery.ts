@@ -12,7 +12,13 @@ import {
 /** TileIndex isn't re-exported from the package entry — derive it from the public props type. */
 type TileIndex = _TileLoadProps["index"];
 
-export const isPointMode = (z: number): boolean => z < -2;
+/** Polygons per tile past which the tile draws cell centroids instead. */
+export const OVERLAY_POLYGON_TILE_LIMIT = 2000;
+
+/** WKB geometry projection, NULL once the tile exceeds the polygon cap.
+ *  The renderer draws such a tile as centroids instead. */
+const polygonGeomProjection = (geomExpression: string): string =>
+  `CASE WHEN count(*) OVER () <= ${OVERLAY_POLYGON_TILE_LIMIT} THEN ST_AsWKB(${geomExpression}) ELSE NULL END as geom`;
 
 function classBitExpression(cls: OverlayClassConfig, bitIndex: number): string {
   const source = escapeSqlIdentifier(cls.sourceColumn);
@@ -97,7 +103,6 @@ function buildAnchoredSelect(
   bitmaskExpression: string,
   tileIndex: TileIndex,
   idColumn: string,
-  isPointMode: boolean,
 ): string {
   const geom = geomExpression(anchor, geomColumn);
   const [minX, minY, maxX, maxY] = getTileBoundingBox(tileIndex);
@@ -115,22 +120,10 @@ function buildAnchoredSelect(
       AND ${centroidX} >= ${minX} AND ${centroidX} < ${maxX}
       AND ${centroidY} >= ${minY} AND ${centroidY} < ${maxY}`;
 
-  if (isPointMode) {
-    return /*sql*/ `
-      SELECT
-        ${idColumn} as id,
-        ST_X(ST_Centroid(${geom})) as x,
-        ST_Y(ST_Centroid(${geom})) as y,
-        ${bitmaskExpression} AS marker_bitmask
-      FROM read_parquet('${s3Uri}')
-      WHERE ${where}
-    `;
-  }
-
   return /*sql*/ `
     SELECT
       ${idColumn} as id,
-      ST_AsWKB(${geom}) as geom,
+      ${polygonGeomProjection(geom)},
       ST_X(ST_Centroid(${geom})) as x,
       ST_Y(ST_Centroid(${geom})) as y,
       ${bitmaskExpression} AS marker_bitmask
@@ -163,11 +156,10 @@ export function getGeomQuery(
         bitmaskExpression,
         tileIndex,
         id,
-        isPointMode(tileIndex.z),
       );
     }
 
-    if (isPointMode(tileIndex.z) || !geom) {
+    if (!geom) {
       return /*sql*/ `
         SELECT
           ${id} as id,
@@ -188,7 +180,7 @@ export function getGeomQuery(
     return /*sql*/ `
       SELECT
         ${id} as id,
-        ST_AsWKB(${geomParsed}) as geom,
+        ${polygonGeomProjection(geomParsed)},
         ${x} as x,
         ${y} as y,
         ${bitmaskExpression} AS marker_bitmask
@@ -200,23 +192,10 @@ export function getGeomQuery(
 
   const bitmaskExpression = buildBitmaskExpression(markerColumns);
 
-  if (isPointMode(tileIndex.z)) {
-    return /*sql*/ `
-      SELECT
-        object as id,
-        x,
-        y,
-        ${bitmaskExpression} AS marker_bitmask
-      FROM read_parquet('${s3Uri}')
-      WHERE x BETWEEN ${minX} AND ${maxX}
-        AND y BETWEEN ${minY} AND ${maxY}
-    `;
-  }
-
   return /*sql*/ `
     SELECT
       object as id,
-      ST_AsWKB(ST_GeomFromText(geom)) as geom, -- Convert WKT → GEOMETRY → WKB binary
+      ${polygonGeomProjection("ST_GeomFromText(geom)")},
       x,
       y,
       ${bitmaskExpression} AS marker_bitmask

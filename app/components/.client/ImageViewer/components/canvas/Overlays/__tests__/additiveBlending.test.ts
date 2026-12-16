@@ -92,7 +92,7 @@ describe("OverlaysLayer additive blending", () => {
   test("point sublayers receive the additive blend parameters", () => {
     const layer = buildLayer();
 
-    // Point mode (z < -2): single AdditiveScatterplotLayer.
+    // A tile without geometry renders one AdditiveScatterplotLayer.
     const result = layer.props.renderSubLayers({
       id: "MarkersLayer-res-1-tile",
       data: emptyArrowTable,

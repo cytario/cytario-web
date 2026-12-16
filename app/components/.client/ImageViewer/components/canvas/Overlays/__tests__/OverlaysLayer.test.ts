@@ -5,6 +5,7 @@ import type { CellMarker, OverlayConfig } from "../../../../state/store/types";
 import { AdditiveScatterplotLayer } from "../AdditiveScatterplotLayer";
 import { createMarkerProps } from "../markerUniforms";
 import { OverlaysLayer } from "../OverlaysLayer";
+import { OVERLAY_POLYGON_TILE_LIMIT } from "~/utils/db/getGeomQuery";
 
 // deck.gl's TileLayer constructor pulls in the whole runtime (luma.gl, gl
 // matrices, etc.) which happy-dom can't handle. We only care about the
@@ -145,7 +146,7 @@ describe("OverlaysLayer", () => {
     expect(getTileDataBefore).toEqual(getTileDataAfter);
   });
 
-  test("polygon-mode tiles without a geom column render a point sub-layer instead of throwing", () => {
+  test("tiles without a geom column render a point sub-layer instead of throwing", () => {
     const layer = buildLayer();
     const renderSubLayers = layer.props.renderSubLayers as (
       props: Record<string, unknown>,
@@ -172,5 +173,64 @@ describe("OverlaysLayer", () => {
       new Float64Array([10.5, 30.5, 20.5, 40.5]),
     );
     expect((subLayer as { props: { pickable: unknown } }).props.pickable).toBe(true);
+  });
+
+  const tileWithGeometry = (rows: number) => {
+    const arrowTable = tableFromArrays({
+      id: Array.from({ length: rows }, (_, index) => index),
+      x: Array.from({ length: rows }, () => 10.5),
+      y: Array.from({ length: rows }, () => 30.5),
+      marker_bitmask: Array.from({ length: rows }, () => 1),
+      geom: Array.from({ length: rows }, () => new Uint8Array([1, 2, 3])),
+    });
+
+    return arrowTable;
+  };
+
+  const renderTile = (
+    renderSubLayers: (props: Record<string, unknown>) => unknown,
+    rows: number,
+    z: number,
+  ) =>
+    renderSubLayers({
+      id: "tile-1",
+      data: tileWithGeometry(rows),
+      tile: { index: { z, x: 0, y: 0 } },
+    });
+
+  test("a sparse tile draws polygons regardless of how far the view is zoomed out", () => {
+    const layer = buildLayer();
+    const renderSubLayers = layer.props.renderSubLayers as (
+      props: Record<string, unknown>,
+    ) => unknown;
+
+    // Five polygons at z=-5: the old zoom rule turned this into dots.
+    const subLayers = renderTile(renderSubLayers, 5, -5) as unknown[];
+
+    expect(Array.isArray(subLayers)).toBe(true);
+    expect(subLayers).toHaveLength(2);
+    expect(subLayers.some((layer) => layer instanceof AdditiveScatterplotLayer)).toBe(false);
+  });
+
+  test("a tile past the polygon cap falls back to centroid dots even at polygon zoom", () => {
+    const layer = buildLayer();
+    const renderSubLayers = layer.props.renderSubLayers as (
+      props: Record<string, unknown>,
+    ) => unknown;
+
+    const subLayer = renderTile(renderSubLayers, OVERLAY_POLYGON_TILE_LIMIT + 1, 2);
+
+    expect(subLayer).toBeInstanceOf(AdditiveScatterplotLayer);
+  });
+
+  test("a tile at the polygon cap still draws polygons", () => {
+    const layer = buildLayer();
+    const renderSubLayers = layer.props.renderSubLayers as (
+      props: Record<string, unknown>,
+    ) => unknown;
+
+    const subLayers = renderTile(renderSubLayers, OVERLAY_POLYGON_TILE_LIMIT, 2) as unknown[];
+
+    expect(subLayers).toHaveLength(2);
   });
 });

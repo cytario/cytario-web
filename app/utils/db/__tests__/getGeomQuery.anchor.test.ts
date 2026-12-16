@@ -33,7 +33,7 @@ describe("getGeomQuery with a geometry anchor", () => {
     expect(sql).toContain(`"bbox"."ymin" <= 512`);
     expect(sql).toContain(`ST_X(ST_Centroid(ST_GeomFromWKB("geometry"))) as x`);
     expect(sql).toContain(`ST_Y(ST_Centroid(ST_GeomFromWKB("geometry"))) as y`);
-    expect(sql).toContain(`ST_AsWKB(ST_GeomFromWKB("geometry")) as geom`);
+    expect(sql).toContain(`ST_AsWKB(ST_GeomFromWKB("geometry"))`);
     expect(sql).toContain(`"object" as id`);
     expect(sql).not.toContain(`BETWEEN`);
   });
@@ -46,7 +46,7 @@ describe("getGeomQuery with a geometry anchor", () => {
     });
 
     expect(sql).toContain(`ST_GeomFromText("geom")`);
-    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText("geom")) as geom`);
+    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText("geom"))`);
   });
 
   test("flat covering columns filter on plain quoted names", () => {
@@ -62,7 +62,7 @@ describe("getGeomQuery with a geometry anchor", () => {
     expect(sql).toContain(`"y_min" <= 512`);
   });
 
-  test("point mode synthesizes positions without the geometry projection", () => {
+  test("point mode synthesizes positions and keeps the guarded geometry projection", () => {
     const sql = getGeomQuery(s3Uri, { z: -3, x: 0, y: 0 }, [], {
       columns: { id: "object", geometry: "geometry", x: "", y: "" },
       anchor: structAnchor,
@@ -70,7 +70,7 @@ describe("getGeomQuery with a geometry anchor", () => {
     });
 
     expect(sql).toContain(`ST_X(ST_Centroid(ST_GeomFromWKB("geometry"))) as x`);
-    expect(sql).not.toContain(`as geom`);
+    expect(sql).toContain(`ST_AsWKB(ST_GeomFromWKB("geometry"))`);
   });
 
   test("filters on centroid ownership so a straddling polygon belongs to one tile only", () => {

@@ -1,14 +1,16 @@
-import { getGeomQuery } from "../getGeomQuery";
+import { OVERLAY_POLYGON_TILE_LIMIT, getGeomQuery } from "../getGeomQuery";
 
 describe("getGeomQuery", () => {
   const tileIndex = { z: 0, x: 0, y: 0 };
   const s3Uri = "s3://test-bucket/data/results.parquet";
 
-  test("returns polygon query with WKB geometry for z >= -3", () => {
+  test("projects WKB geometry guarded by the tile's polygon count", () => {
     const markerColumns = ["marker_positive_pd-1", "marker_positive_cd4"];
     const sql = getGeomQuery(s3Uri, tileIndex, markerColumns);
     expect(sql).toContain("object as id");
-    expect(sql).toContain("ST_AsWKB(ST_GeomFromText(geom)) as geom");
+    expect(sql).toContain(
+      `CASE WHEN count(*) OVER () <= ${OVERLAY_POLYGON_TILE_LIMIT} THEN ST_AsWKB(ST_GeomFromText(geom)) ELSE NULL END as geom`,
+    );
     expect(sql).toContain("x");
     expect(sql).toContain("y");
     expect(sql).toContain("marker_bitmask");
@@ -17,16 +19,13 @@ describe("getGeomQuery", () => {
     expect(sql).not.toContain("ST_Simplify");
   });
 
-  test("returns point query for z < -2", () => {
+  test("keeps the geometry projection at any zoom — density, not zoom, decides", () => {
     const markerColumns = ["marker_positive_pd-1", "marker_positive_cd4"];
     const sql = getGeomQuery(s3Uri, { z: -5, x: 0, y: 0 }, markerColumns);
     expect(sql).toContain("object as id");
-    expect(sql).toContain("x");
-    expect(sql).toContain("y");
+    expect(sql).toContain("ST_AsWKB(ST_GeomFromText(geom))");
     expect(sql).toContain("marker_bitmask");
     expect(sql).not.toContain("BIT_OR");
-    expect(sql).not.toContain("ST_AsWKB");
-    expect(sql).not.toContain("geom");
   });
 
   test("uses x/y based filtering instead of ST_Contains", () => {

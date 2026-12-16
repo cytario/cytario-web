@@ -11,7 +11,7 @@ import { getPolygon } from "./getPolygon";
 import { blendMarkerColor, MarkerProps } from "./markerUniforms";
 import { type CellMarker, type OverlayConfig } from "../../../state/store/types";
 import { OVERLAY_CACHE_NS, getCachedTile } from "../../../utils/sharedTileCache";
-import { isPointMode } from "~/utils/db/getGeomQuery";
+import { OVERLAY_POLYGON_TILE_LIMIT } from "~/utils/db/getGeomQuery";
 import { getTileDataWasm } from "~/utils/db/getTileDataWasm";
 import { overlayConfigHash } from "~/utils/db/overlayConfig";
 import { shouldReportOverlayError } from "~/utils/db/overlayErrorOnce";
@@ -269,7 +269,9 @@ export const OverlaysLayer = ({
         enabledMarkers,
       };
 
-      if (isPointMode(props.tile.index.z) || !arrowTable.getChild("geom")) {
+      // Centroids once a tile carries more polygons than the renderer can
+      // triangulate cheaply — the tile's own row count decides, not the zoom.
+      if (numRows > OVERLAY_POLYGON_TILE_LIMIT || !arrowTable.getChild("geom")) {
         return renderPointSubLayer(pointRenderContext);
       }
 
