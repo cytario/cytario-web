@@ -1,1 +1,1 @@
-export const HOST_API_VERSION = "9.3.0";
+export const HOST_API_VERSION = "9.4.0";

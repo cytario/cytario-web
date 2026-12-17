@@ -46,18 +46,28 @@ export function hasCompanionDirectory(name: string): boolean {
 export function companionDirectoryPrefixes(keys: readonly string[]): Set<string> {
   const hidden = new Set<string>();
   for (const key of keys) {
-    const entry = getFileTypeEntry(key);
-    if (entry?.storageLayout !== "companion") continue;
-    const path = stripUrlSuffix(key);
-    const dot = path.lastIndexOf(".");
-    const slash = path.lastIndexOf("/");
-    if (dot <= slash) continue;
-    const stem = path.slice(slash + 1, dot);
-    if (!stem) continue;
-    const dir = entry.companionDir === "underscore-wrapped" ? `_${stem}_` : stem;
-    hidden.add(`${path.slice(0, slash + 1)}${dir}/`);
+    const prefix = companionDirectoryPrefix(key);
+    if (prefix) hidden.add(prefix);
   }
   return hidden;
+}
+
+/**
+ * The companion directory prefix for one companion-layout file path
+ * (`dir/OS-1.vsi` ⇒ `dir/_OS-1_/`), or `null` when the path is not a
+ * companion-layout file. Same basis as the queried path, trailing slash.
+ */
+export function companionDirectoryPrefix(path: string): string | null {
+  const entry = getFileTypeEntry(path);
+  if (entry?.storageLayout !== "companion") return null;
+  const cleaned = stripUrlSuffix(path);
+  const dot = cleaned.lastIndexOf(".");
+  const slash = cleaned.lastIndexOf("/");
+  if (dot <= slash) return null;
+  const stem = cleaned.slice(slash + 1, dot);
+  if (!stem) return null;
+  const dir = entry.companionDir === "underscore-wrapped" ? `_${stem}_` : stem;
+  return `${cleaned.slice(0, slash + 1)}${dir}/`;
 }
 
 /** True when `key` lives under any of the hidden prefixes. */

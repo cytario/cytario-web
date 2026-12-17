@@ -1,4 +1,4 @@
-import type { SignedFetch } from "./format";
+import type { SignedFetch, StorageLayout } from "./format";
 
 /**
  * Secret-free, org-prefiltered connection projection. A plugin receives this
@@ -143,6 +143,22 @@ export interface ObjectStore {
    * of scaling by actual size. Requires read access (no write-level check).
    */
   size(connectionId: string, key: string): Promise<number | null>;
+}
+
+/**
+ * How a file's payload is laid out in storage. `leaf`: the path is one logical
+ * image whose bytes are all under the prefix (`.zarr`). `companion`: the path
+ * is a header object whose payload lives in a sibling directory (`.mrxs`,
+ * `.vsi`). `null` in place of this means a plain single-object file.
+ */
+export interface StorageLayoutInfo {
+  storageLayout: StorageLayout;
+  /**
+   * The sibling directory's prefix — same basis as the queried path, with a
+   * trailing slash (`dir/_OS-1_/` for `dir/OS-1.vsi`). Present only when
+   * `storageLayout` is `"companion"`.
+   */
+  companionPrefix?: string;
 }
 
 /**
@@ -484,6 +500,16 @@ export interface HostCapabilities {
    * write level and mints a server-side STS session.
    */
   objectStore(): ObjectStore;
+  /**
+   * Resolves how a file's payload is laid out in storage, by the host's
+   * file-type registry. `null` for a plain single-object file or an unknown
+   * type. The returned `companionPrefix` is a pure transform on `path` — the
+   * same basis the caller supplied — so the caller composes the sibling
+   * directory's S3 URI from the header URI it already built. Format layout is
+   * host vocabulary; the plugin asks instead of reimplementing the naming rule.
+   * Added additively at hostApiVersion 9.4.0.
+   */
+  storageLayout(path: string): Promise<StorageLayoutInfo | null>;
   /**
    * Returns a credential-bearing signed request surface for the compute
    * submit role. Never raw keys.

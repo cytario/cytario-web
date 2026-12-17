@@ -396,6 +396,25 @@ describe("HostCapabilities (SDS-CY-010097/010098/010099)", () => {
     expect(typeof store.size).toBe("function");
   });
 
+  test("storageLayout returns the companion prefix for a companion-layout file", async () => {
+    await expect(hostCapabilities.storageLayout("dir/OS-1.vsi")).resolves.toEqual({
+      storageLayout: "companion",
+      companionPrefix: "dir/_OS-1_/",
+    });
+    await expect(hostCapabilities.storageLayout("slides/slide.mrxs")).resolves.toEqual({
+      storageLayout: "companion",
+      companionPrefix: "slides/slide/",
+    });
+  });
+
+  test("storageLayout reports a leaf directory and null for a plain file", async () => {
+    await expect(hostCapabilities.storageLayout("data.zarr")).resolves.toEqual({
+      storageLayout: "leaf",
+    });
+    await expect(hostCapabilities.storageLayout("sample.ome.tif")).resolves.toBeNull();
+    await expect(hostCapabilities.storageLayout("notes.txt")).resolves.toBeNull();
+  });
+
   test("assumeComputeRole threads jobQueueArn and the job/execution role ARNs + pull-secret ref from the provider record (SRS-CY-45107/49110)", async () => {
     const jobQueueArn = "arn:aws:batch:eu-central-1:825967678234:job-queue/gpu-queue";
     const jobRoleArn = "arn:aws:iam::825967678234:role/cytario/cp/job";
@@ -2109,6 +2128,7 @@ describe("noopHostCapabilities (client-side sink)", () => {
     await expect(noopHostCapabilities.catalogConnections()).rejects.toThrow("server-only");
     await expect(noopHostCapabilities.connectionFetch("x", "x")).rejects.toThrow("server-only");
     expect(() => noopHostCapabilities.objectStore()).toThrow("server-only");
+    await expect(noopHostCapabilities.storageLayout("a.vsi")).rejects.toThrow("server-only");
     await expect(noopHostCapabilities.assumeComputeRole()).rejects.toThrow("server-only");
     await expect(noopHostCapabilities.exchangeToken()).rejects.toThrow("server-only");
     await expect(noopHostCapabilities.revokeGrant("sess-1")).rejects.toThrow("server-only");
