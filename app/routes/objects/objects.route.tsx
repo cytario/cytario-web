@@ -35,7 +35,7 @@ import { getFileCategory } from "~/utils/fileType";
 import { toToastVariant } from "~/utils/notifications";
 import { resolveConnectionPrefix } from "~/utils/pathUtils";
 import { createSignedFetch } from "~/utils/signedFetch";
-import { consumeListingStale, setUploadRevalidator } from "~/utils/uploadManager/batchManager";
+import { isListingStale, setUploadRevalidator } from "~/utils/uploadManager/batchManager";
 
 const ImageViewer = lazy(() =>
   import("~/components/.client/ImageViewer/components/ImageViewer").then((module) => ({
@@ -203,8 +203,10 @@ export const shouldRevalidate: ShouldRevalidateFunction = ({ currentUrl, nextUrl
   if (currentUrl.pathname !== nextUrl.pathname) return true;
   if (currentUrl.search !== nextUrl.search) return true;
   // An upload batch just landed: the tree cache is already dropped, so the
-  // listing clientLoader must re-run even though the URL did not change.
-  if (consumeListingStale()) return true;
+  // listing clientLoader must re-run even though the URL did not change. The
+  // flag is only peeked — the loader that reloads clears it; a revalidation
+  // asks this question more than once and the deciding ask must still say yes.
+  if (isListingStale()) return true;
   return false;
 };
 

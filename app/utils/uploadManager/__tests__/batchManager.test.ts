@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { requestRouteRevalidation, setUploadRevalidator, startBatch } from "../batchManager";
+import {
+  clearListingStale,
+  isListingStale,
+  requestRouteRevalidation,
+  setUploadRevalidator,
+  startBatch,
+} from "../batchManager";
 import type { PickedFile } from "../directoryPicker";
 import { __resetUploadRuntimes, uploadFile } from "../multipartUpload";
 import { __resetUploadStore, useUploadStore } from "../uploadStore";
@@ -224,5 +230,20 @@ describe("startBatch", () => {
     unregister();
     requestRouteRevalidation();
     expect(revalidate).not.toHaveBeenCalled();
+  });
+
+  test("the stale flag is peeked many times but cleared only by the listing reload", () => {
+    clearListingStale();
+    expect(isListingStale()).toBe(false);
+
+    requestRouteRevalidation();
+
+    // A revalidation asks shouldRevalidate more than once; every ask must
+    // still see the stale listing until the loader actually reloads it.
+    expect(isListingStale()).toBe(true);
+    expect(isListingStale()).toBe(true);
+
+    clearListingStale();
+    expect(isListingStale()).toBe(false);
   });
 });

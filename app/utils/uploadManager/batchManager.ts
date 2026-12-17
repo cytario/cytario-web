@@ -37,17 +37,22 @@ function beforeUnloadHandler(event: BeforeUnloadEvent): void {
 let revalidateHandler: (() => void) | undefined;
 
 /**
- * Consumed by the objects route's shouldRevalidate: a revalidator-driven
- * reload only re-runs the listing clientLoader when this is set, because
- * the default URL-change guards would otherwise swallow it.
+ * Read by the objects route's shouldRevalidate: a revalidator-driven reload
+ * only re-runs the listing clientLoader when this is set, because the default
+ * URL-change guards would otherwise swallow it. shouldRevalidate is asked
+ * several times per revalidation (the first ask is speculative), so the flag
+ * is peeked there and cleared by the clientLoader that actually reloads.
  */
 let listingStaleForRevalidation = false;
 
-/** Test-and-clear — the route's shouldRevalidate calls this on every check. */
-export function consumeListingStale(): boolean {
-  const stale = listingStaleForRevalidation;
+/** Whether an upload batch landed since the last listing reload. */
+export function isListingStale(): boolean {
+  return listingStaleForRevalidation;
+}
+
+/** Clears the flag once the listing clientLoader has re-run. */
+export function clearListingStale(): void {
   listingStaleForRevalidation = false;
-  return stale;
 }
 
 /**
