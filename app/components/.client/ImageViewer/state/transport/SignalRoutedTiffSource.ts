@@ -1,3 +1,5 @@
+import { type fromCustomClient } from "geotiff";
+
 import { markBufferSignal } from "./bufferSignals";
 
 interface Slice {
@@ -5,10 +7,17 @@ interface Slice {
   length: number;
 }
 
+/** geotiff's `BaseSource.fetchSlice` result (`SliceWithData`). */
+interface SliceWithData extends Slice {
+  data: ArrayBufferLike;
+}
+
 /** geotiff's source contract (`BaseSource`), which it does not export as a type. */
 export interface TiffSource {
   fetch(slices: Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]>;
+  fetchSlice(slice: Slice, signal?: AbortSignal): Promise<SliceWithData>;
   readonly fileSize: number | null;
+  close(): Promise<void>;
 }
 
 /** geotiff's client contract, satisfied by `SigV4TiffClient` and `BlobTiffClient`. */
@@ -46,6 +55,18 @@ interface InFlightBlock {
 const BLOCK_SIZE = 64 * 1024;
 
 /**
+ * Options handed to `fromCustomClient`. geotiff wraps the client in a
+ * BlockedSource only when a block size is given, so the default is spelled
+ * out; the cache is unbounded to avoid evicting blocks during IFD parsing of
+ * large pyramidal TIFFs. The published option type omits the block options
+ * its runtime accepts.
+ */
+export const TIFF_SOURCE_OPTIONS = {
+  blockSize: BLOCK_SIZE,
+  cacheSize: Number.POSITIVE_INFINITY,
+} as unknown as Parameters<typeof fromCustomClient>[1];
+
+/**
  * Sends tile reads straight to the client, everything else through geotiff's
  * block cache, and merges the single-strip reads of one raster call.
  *
@@ -70,6 +91,10 @@ export class SignalRoutedTiffSource implements TiffSource {
 
   get fileSize(): number | null {
     return this.blockedSource.fileSize;
+  }
+
+  close(): Promise<void> {
+    return this.blockedSource.close();
   }
 
   fetch(slices: Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]> {
@@ -97,6 +122,12 @@ export class SignalRoutedTiffSource implements TiffSource {
     for (const slice of slices) batch.slices.push(slice);
 
     return Promise.all(results);
+  }
+
+  async fetchSlice(slice: Slice, signal?: AbortSignal): Promise<SliceWithData> {
+    if (!signal) return this.blockedSource.fetchSlice(slice, signal);
+    const [data] = await this.fetch([slice], signal);
+    return { ...slice, data };
   }
 
   private async fetchMerged(batch: PendingBatch): Promise<void> {
@@ -147,9 +178,9 @@ export class SignalRoutedTiffSource implements TiffSource {
         memberChunks.length === 1
           ? memberChunks[0]
           : concatBuffers(memberChunks, batch.slices[member].length);
-      // The tile's signal travels with its buffer: geotiff calls
-      // decode(fileDirectory, buffer) with no signal, so the buffer is the
-      // only channel the decode pool's overflow eviction can see.
+      // The tile's signal travels with its buffer: geotiff calls decode(buffer)
+      // with no signal, so the buffer is the only channel the decode pool's
+      // overflow eviction can see.
       markBufferSignal(buffer, batch.signal);
       batch.deferred[member].resolve(buffer);
     }

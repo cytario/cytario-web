@@ -1,8 +1,8 @@
-import { GenericDecoder, FileDirectory } from "./genericDecoder";
+import { GenericDecoder, type DecoderParameters } from "./genericDecoder";
 
 export class LZWDecoder extends GenericDecoder {
-  constructor(fileDirectory: FileDirectory) {
-    super(fileDirectory);
+  constructor(parameters: DecoderParameters) {
+    super(parameters);
   }
 
   public getDecoderId(): string {

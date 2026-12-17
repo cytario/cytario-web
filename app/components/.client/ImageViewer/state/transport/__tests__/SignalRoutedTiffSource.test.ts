@@ -6,7 +6,13 @@ import {
 
 const makeBlockedSource = (): TiffSource & { fetch: ReturnType<typeof vi.fn> } => ({
   fetch: vi.fn(async () => [new ArrayBuffer(4)]),
+  fetchSlice: vi.fn(async ({ offset, length }: { offset: number; length: number }) => ({
+    offset,
+    length,
+    data: new ArrayBuffer(length),
+  })),
   fileSize: 1000,
+  close: vi.fn(async () => {}),
 });
 
 const makeClient = (status = 206, byteLength = 10) => {

@@ -1,5 +1,6 @@
 import { writeArrayBuffer } from "geotiff";
 
+import { TIFF_SOURCE_OPTIONS } from "~/components/.client/ImageViewer/state/transport/SignalRoutedTiffSource";
 import {
   cachedSignedFetchFactory as cachedSignedFetchFactoryFor,
   CachedSignedFetchFactory,
@@ -685,7 +686,7 @@ describe("cachedSignedFetch with geotiff (every TIFF-based format rides signedFe
     const coldCalls: Call[] = [];
     const coldTiff = await fromCustomClient(
       makeSource(new CachedSignedFetchFactory(scope, storage.dependencies), coldCalls) as never,
-      { cacheSize: Number.POSITIVE_INFINITY },
+      TIFF_SOURCE_OPTIONS,
     );
     const coldImage = await coldTiff.getImage(0);
     const coldRasters = await coldImage.readRasters();
@@ -697,7 +698,7 @@ describe("cachedSignedFetch with geotiff (every TIFF-based format rides signedFe
     const warmCalls: Call[] = [];
     const warmTiff = await fromCustomClient(
       makeSource(new CachedSignedFetchFactory(scope, storage.dependencies), warmCalls) as never,
-      { cacheSize: Number.POSITIVE_INFINITY },
+      TIFF_SOURCE_OPTIONS,
     );
     const warmImage = await warmTiff.getImage(0);
     const warmRasters = await warmImage.readRasters();

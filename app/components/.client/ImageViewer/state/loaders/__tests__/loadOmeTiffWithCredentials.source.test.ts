@@ -5,14 +5,20 @@ import type { LoadOptions } from "@cytario/plugin-api";
 const blockedSource = { fetch: vi.fn(async () => [new ArrayBuffer(4)]), fileSize: 100 };
 const geotiff = {
   source: blockedSource as unknown,
-  getImage: async () => ({ fileDirectory: {} }),
+  getImage: async () => ({
+    fileDirectory: {
+      hasTag: () => false,
+      loadValue: async () => undefined,
+    },
+  }),
 };
 let sourceSeenByViv: unknown;
 
 vi.mock("geotiff", () => ({
+  globals: { tags: { ImageDescription: 270 } },
   // BaseDecoder: the decoder module the loader now warms up extends it.
   BaseDecoder: class {
-    async decode(fileDirectory: unknown, buffer: ArrayBuffer) {
+    async decode(buffer: ArrayBuffer) {
       return buffer;
     }
   },

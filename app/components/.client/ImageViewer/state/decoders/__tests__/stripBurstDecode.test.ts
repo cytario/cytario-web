@@ -1,6 +1,7 @@
-import { fromCustomClient, writeArrayBuffer } from "geotiff";
+import { writeArrayBuffer } from "geotiff";
 import { decompress } from "lzw-tiff-decoder";
 
+import { openTiff } from "../../transport/openTiff";
 import { registerDecoders } from "../registerDecoders";
 
 // happy-dom has no Web Workers: the stub worker decodes synchronously in the
@@ -192,9 +193,7 @@ describe("decode pool under a warm-cache strip burst", () => {
     // row each, 64 px wide — every strip decodes through the worker pool.
     const file = buildStrippedTiff(64, 1_200, 1);
 
-    const tiff = await fromCustomClient(memoryClient(file) as never, {
-      cacheSize: Number.POSITIVE_INFINITY,
-    });
+    const tiff = await openTiff(memoryClient(file) as never);
     const image = await tiff.getImage(0);
     const rasters = await image.readRasters();
 

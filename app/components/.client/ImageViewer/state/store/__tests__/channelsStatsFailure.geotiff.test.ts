@@ -1,6 +1,6 @@
-import { fromCustomClient, writeArrayBuffer } from "geotiff";
+import { writeArrayBuffer } from "geotiff";
 
-import { SignalRoutedTiffSource } from "../../transport/SignalRoutedTiffSource";
+import { openTiff } from "../../transport/openTiff";
 import type { Image, Loader } from "../core/ome.tif.types";
 import { createViewerStore } from "../createViewerStore";
 
@@ -36,8 +36,7 @@ const makeFailingLoader = async (): Promise<{ loader: Loader; metadata: Image }>
       };
     },
   };
-  const tiff = await fromCustomClient(client as never, { cacheSize: Number.POSITIVE_INFINITY });
-  tiff.source = new SignalRoutedTiffSource(tiff.source, client);
+  const tiff = await openTiff(client as never);
   const image = await tiff.getImage(0);
   failing = true;
   const loader = [
