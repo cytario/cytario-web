@@ -429,4 +429,4 @@ For containerized deployments, see the `Dockerfile`. The image is built on distr
 
 ## Acknowledgements
 
-Built on [Viv](https://github.com/hms-dbmi/viv), a library for multiscale visualization of high-resolution, highly multiplexed bioimaging data on the web, developed by the [HIDIVE Lab](https://hidivelab.org/) at Harvard Medical School.
+Built on [Viv](https://github.com/hms-dbmi/viv), a library for multiscale visualization of high-resolution, highly multiplexed bioimaging data on the web, developed by the [HIDIVE Lab](https://hidivelab.org/) at Harvard Medical School, via cytario's maintained fork [`@cytario/viv`](https://github.com/cytario/viv).

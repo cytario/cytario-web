@@ -1,4 +1,4 @@
-import type { SupportedDtype } from "@vivjs/types";
+import type { SupportedDtype } from "@cytario/viv";
 
 import type { Image, Loader } from "./ome.tif.types";
 import { getImageSize } from "./viewport.store";

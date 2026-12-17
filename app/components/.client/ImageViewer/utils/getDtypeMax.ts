@@ -1,4 +1,4 @@
-import type { SupportedDtype } from "@vivjs/types";
+import type { SupportedDtype } from "@cytario/viv";
 
 export const getDtypeMax = (dtype?: SupportedDtype): number => {
   switch (dtype) {

@@ -21,7 +21,7 @@ vi.mock("../../../../utils/handleImageViewerHover", () => ({
   }),
 }));
 
-vi.mock("@hms-dbmi/viv", () => {
+vi.mock("@cytario/viv", () => {
   class MultiscaleImageLayer {
     props: Record<string, unknown>;
     constructor(props: Record<string, unknown>) {

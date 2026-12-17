@@ -1,4 +1,4 @@
-import type { SupportedDtype } from "@vivjs/types";
+import type { SupportedDtype } from "@cytario/viv";
 
 import { getContrastLimits } from "./getContrastLimits";
 import { getDomain } from "./getDomain";

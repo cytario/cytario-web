@@ -1,4 +1,4 @@
-import type { RootAttrs } from "@hms-dbmi/viv";
+import type { RootAttrs } from "@cytario/viv";
 import { vi } from "vitest";
 
 import type { Loader } from "../../store/core/ome.tif.types";
@@ -332,13 +332,13 @@ describe("fetchNominalMagnification", () => {
   });
 });
 
-vi.mock("@hms-dbmi/viv", () => ({
+vi.mock("@cytario/viv", () => ({
   loadOmeZarrFromStore: vi.fn(),
 }));
 
 describe("loadBioformatsZarrWithCredentials companion wiring", () => {
   test("stamps companion magnification onto the metadata", async () => {
-    const { loadOmeZarrFromStore } = await import("@hms-dbmi/viv");
+    const { loadOmeZarrFromStore } = await import("@cytario/viv");
     vi.mocked(loadOmeZarrFromStore).mockResolvedValue({
       data: createMockLoader([1, 1, 1, 512, 512], ["t", "c", "z", "y", "x"]),
       metadata: createRootAttrs({ name: "Zarr Image" }),
@@ -355,7 +355,7 @@ describe("loadBioformatsZarrWithCredentials companion wiring", () => {
   });
 
   test("leaves metadata without magnification when the companion is missing", async () => {
-    const { loadOmeZarrFromStore } = await import("@hms-dbmi/viv");
+    const { loadOmeZarrFromStore } = await import("@cytario/viv");
     vi.mocked(loadOmeZarrFromStore).mockResolvedValue({
       data: createMockLoader([1, 1, 1, 512, 512], ["t", "c", "z", "y", "x"]),
       metadata: createRootAttrs({ name: "Zarr Image" }),
