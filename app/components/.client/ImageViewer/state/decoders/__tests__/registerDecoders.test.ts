@@ -3,6 +3,19 @@ import { describe, expect, test, vi } from "vitest";
 
 import { registerDecoders } from "../registerDecoders";
 
+// geotiff 3 binds the decoder parameters up front; the decoders only need a
+// well-formed parameter object to be constructed and identified.
+const PARAMETERS = {
+  tileWidth: 512,
+  tileHeight: 512,
+  predictor: 1,
+  bitsPerSample: [16],
+  planarConfiguration: 1,
+  samplesPerPixel: 1,
+};
+
+const decoderId = (decoder: unknown) => (decoder as { getDecoderId(): string }).getDecoderId();
+
 vi.mock("../lzwDecoder", () => ({
   LZWDecoder: class MockLZWDecoder {
     getDecoderId() {
@@ -34,8 +47,8 @@ describe("registerDecoders", () => {
     registerDecoders();
 
     for (const compression of JP2K_CODES) {
-      const decoder = await getDecoder({ Compression: compression, BitsPerSample: [16] });
-      expect(decoder.getDecoderId()).toBe("jp2k-decoder");
+      const decoder = await getDecoder(compression, PARAMETERS);
+      expect(decoderId(decoder)).toBe("jp2k-decoder");
     }
   });
 
@@ -47,7 +60,7 @@ describe("registerDecoders", () => {
   });
 
   test("LZW (compression 5) still resolves to the LZW worker decoder", async () => {
-    const decoder = await getDecoder({ Compression: 5, BitsPerSample: [16] });
-    expect(decoder.getDecoderId()).toBe("lzw-decoder");
+    const decoder = await getDecoder(5, PARAMETERS);
+    expect(decoderId(decoder)).toBe("lzw-decoder");
   });
 });

@@ -73,9 +73,12 @@ afterEach(() => {
 describe("decode overflow eviction through the real decodeBlock path", () => {
   test("a buffer the tile source marked carries its signal into the pool", async () => {
     const decoder = new LZWDecoder({
-      ImageWidth: 64,
-      ImageLength: STRIP / 64,
-      BitsPerSample: [8],
+      tileWidth: 64,
+      tileHeight: STRIP / 64,
+      predictor: 1,
+      bitsPerSample: [8],
+      planarConfiguration: 1,
+      samplesPerPixel: 1,
     });
 
     // The tile signal the source attached: this tile was cancelled before

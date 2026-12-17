@@ -1,7 +1,7 @@
-import { fromCustomClient, writeArrayBuffer } from "geotiff";
+import { writeArrayBuffer } from "geotiff";
 
 import type { Loader } from "../../state/store/core/ome.tif.types";
-import { SignalRoutedTiffSource } from "../../state/transport/SignalRoutedTiffSource";
+import { openTiff } from "../../state/transport/openTiff";
 import { getSelectionStats } from "../getSelectionStats";
 
 // 1024×1024 spans several 64 KiB blocks, so the stats raster read really
@@ -36,8 +36,7 @@ const makeFailingLoader = async (): Promise<Loader> => {
       };
     },
   };
-  const tiff = await fromCustomClient(client as never, { cacheSize: Number.POSITIVE_INFINITY });
-  tiff.source = new SignalRoutedTiffSource(tiff.source, client);
+  const tiff = await openTiff(client as never);
   const image = await tiff.getImage(0);
   failing = true;
   return [

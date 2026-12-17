@@ -1,10 +1,10 @@
 import { loadOmeTiff } from "@cytario/viv";
-import { fromCustomClient } from "geotiff";
+import { globals } from "geotiff";
 
 import { ensureDecoderPool } from "../decoders/genericDecoder";
 import type { Image, Loader } from "../store/core/ome.tif.types";
 import { BlobTiffClient } from "../transport/BlobTiffClient";
-import { SignalRoutedTiffSource } from "../transport/SignalRoutedTiffSource";
+import { openTiff } from "../transport/openTiff";
 import { SigV4TiffClient } from "../transport/SigV4TiffClient";
 import { normalizePixelType } from "@cytario/plugin-api";
 import type { LoadOptions } from "@cytario/plugin-api";
@@ -192,13 +192,11 @@ export class NonTiledOmeTiffError extends Error {
 }
 
 /** Whether the IFD is stripped with more strips than tile rendering can bear. */
-export function isStrippedBeyondRenderBudget(fileDirectory: {
-  TileOffsets?: unknown;
-  StripOffsets?: unknown[];
+export function isStrippedBeyondRenderBudget(ifd: {
+  hasTileOffsets: boolean;
+  stripCount: number;
 }): boolean {
-  return (
-    !fileDirectory.TileOffsets && (fileDirectory.StripOffsets?.length ?? 0) > MAX_RENDERABLE_STRIPS
-  );
+  return !ifd.hasTileOffsets && ifd.stripCount > MAX_RENDERABLE_STRIPS;
 }
 
 /**
@@ -260,13 +258,7 @@ export async function loadOmeTiffWithCredentials(
   // cacheSize must match viv's internal Infinity to avoid block eviction during IFD
   // parsing of large pyramidal TIFFs. Caller-supplied headers flow into the transport
   // so geotiff's per-tile fetches inherit them.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const source = await fromCustomClient(client as any, {
-    cacheSize: Number.POSITIVE_INFINITY,
-  });
-  // geotiff builds every GeoTIFFImage over `source.source`, so swapping it here
-  // routes all later reads; fromCustomClient offers no way to pass it in.
-  source.source = new SignalRoutedTiffSource(source.source, client);
+  const source = await openTiff(client);
 
   // INTERIM WORKAROUND (root-cause-over-workaround rule): relies on geotiff.js caching
   // the parsed IFD (ifdRequests[0]) and viv reading the same fileDirectory object
@@ -277,10 +269,16 @@ export async function loadOmeTiffWithCredentials(
   let nominalMagnification: number | undefined;
   try {
     const firstImage = await source.getImage(0);
-    if (isStrippedBeyondRenderBudget(firstImage.fileDirectory)) {
-      throw new NonTiledOmeTiffError(firstImage.fileDirectory.StripOffsets!.length);
+    const fileDirectory = firstImage.fileDirectory;
+    const hasTileOffsets = fileDirectory.hasTag("TileOffsets");
+    const stripOffsets = hasTileOffsets
+      ? undefined
+      : ((await fileDirectory.loadValue("StripOffsets")) as ArrayLike<unknown> | undefined);
+    const stripCount = stripOffsets?.length ?? 0;
+    if (isStrippedBeyondRenderBudget({ hasTileOffsets, stripCount })) {
+      throw new NonTiledOmeTiffError(stripCount);
     }
-    const omexml = firstImage.fileDirectory.ImageDescription;
+    const omexml = await fileDirectory.loadValue("ImageDescription");
     if (typeof omexml === "string") {
       nominalMagnification = parseNominalMagnification(omexml);
       const stripped = stripUnsupportedSubImages(omexml);
@@ -290,7 +288,9 @@ export async function loadOmeTiffWithCredentials(
             "index (RGB thumbnail/overview/label) from OME-XML to prevent " +
             "IFD chain overrun.",
         );
-        firstImage.fileDirectory.ImageDescription = stripped;
+        // geotiff 3 IFDs are tag maps read via loadValue(); the mutation lands
+        // in their actualized map, which every loadValue() answers from.
+        fileDirectory.actualizedFields.set(globals.tags.ImageDescription, stripped);
       }
     }
   } catch (error) {

@@ -1,6 +1,6 @@
-import { fromCustomClient, writeArrayBuffer } from "geotiff";
+import { writeArrayBuffer } from "geotiff";
 
-import { SignalRoutedTiffSource } from "../SignalRoutedTiffSource";
+import { openTiff } from "../openTiff";
 
 // geotiff's writer emits 8-bit samples in a single strip.
 const pixels = Array.from({ length: 64 * 64 }, (_, index) => index % 251);
@@ -33,8 +33,7 @@ const makeClient = (log: LoggedRequest[], delayMs = 0) => ({
 
 const openRouted = async (log: LoggedRequest[], delayMs = 0) => {
   const client = makeClient(log, delayMs);
-  const tiff = await fromCustomClient(client as never, { cacheSize: Number.POSITIVE_INFINITY });
-  tiff.source = new SignalRoutedTiffSource(tiff.source, client);
+  const tiff = await openTiff(client as never);
   return tiff.getImage(0);
 };
 

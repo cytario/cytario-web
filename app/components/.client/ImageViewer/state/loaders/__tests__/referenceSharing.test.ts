@@ -1,4 +1,4 @@
-import { fromArrayBuffer } from "geotiff";
+import { fromArrayBuffer, globals } from "geotiff";
 
 import { stripUnsupportedSubImages } from "../loadOmeTiffWithCredentials";
 
@@ -98,21 +98,22 @@ describe("loadOmeTiffWithCredentials reference-sharing (geotiff → viv pipeline
 
     const tiff = await fromArrayBuffer(buildTiff(omexml, 6));
     const firstImage = await tiff.getImage(0);
+    const fileDirectory = firstImage.fileDirectory;
 
-    expect(firstImage.fileDirectory.ImageDescription).toBe(omexml);
+    expect(await fileDirectory.loadValue("ImageDescription")).toBe(omexml);
 
     // The exact mutation the loader performs — must be visible through the
-    // SAME image object viv later reads (reference sharing, not a copy).
+    // SAME fileDirectory object viv later reads (reference sharing, not a copy).
     const stripped = stripUnsupportedSubImages(omexml);
-    firstImage.fileDirectory.ImageDescription = stripped;
+    fileDirectory.actualizedFields.set(globals.tags.ImageDescription, stripped);
 
     const reread = await tiff.getImage(0);
     // geotiff re-wraps the IFD in a fresh GeoTIFFImage, but both wraps share
     // the SAME fileDirectory object — that shared reference is what carries
     // the mutation into viv's subsequent getImage(0) call.
-    expect(reread.fileDirectory).toBe(firstImage.fileDirectory);
-    expect(reread.fileDirectory.ImageDescription).toBe(stripped);
-    expect(reread.fileDirectory.ImageDescription).not.toContain('ID="Image:1"');
+    expect(reread.fileDirectory).toBe(fileDirectory);
+    expect(await reread.fileDirectory.loadValue("ImageDescription")).toBe(stripped);
+    expect(await reread.fileDirectory.loadValue("ImageDescription")).not.toContain('ID="Image:1"');
   });
 
   test("viv's resolveMetadata drops the stripped levels once the mutation ran", async () => {
@@ -123,7 +124,10 @@ describe("loadOmeTiffWithCredentials reference-sharing (geotiff → viv pipeline
     );
     const tiff = await fromArrayBuffer(buildTiff(omexml, 3));
     const firstImage = await tiff.getImage(0);
-    firstImage.fileDirectory.ImageDescription = stripUnsupportedSubImages(omexml);
+    firstImage.fileDirectory.actualizedFields.set(
+      globals.tags.ImageDescription,
+      stripUnsupportedSubImages(omexml),
+    );
 
     // loadOmeTiff returns loaders[0] ({ data, metadata }) unless images:"all",
     // but the overload signatures disagree — cast through unknown.

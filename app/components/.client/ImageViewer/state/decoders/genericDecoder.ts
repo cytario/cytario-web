@@ -49,12 +49,11 @@ const bufferCache = new LRUCache<number, ArrayBuffer>({
   sizeCalculation: (buffer) => buffer.byteLength,
 });
 
-export interface FileDirectory {
-  TileWidth?: number;
-  TileLength?: number;
-  ImageWidth?: number;
-  ImageLength?: number;
-  BitsPerSample: number[];
+export type DecoderParameters = ConstructorParameters<typeof BaseDecoder>[0];
+
+function bitsPerSampleList(bitsPerSample: DecoderParameters["bitsPerSample"]): number[] {
+  if (typeof bitsPerSample === "number") return [bitsPerSample];
+  return Array.from(bitsPerSample ?? []);
 }
 
 /**
@@ -63,18 +62,19 @@ export interface FileDirectory {
 export class GenericDecoder extends BaseDecoder {
   private readonly maxUncompressedSize: number;
 
-  constructor(fileDirectory: FileDirectory) {
-    super();
+  constructor(parameters: DecoderParameters) {
+    super(parameters);
 
-    if (!fileDirectory.BitsPerSample || fileDirectory.BitsPerSample.length === 0) {
+    const bitsPerSample = bitsPerSampleList(parameters.bitsPerSample);
+    if (bitsPerSample.length === 0) {
       throw new Error("FileDirectory must have BitsPerSample defined");
     }
 
-    const width = fileDirectory.TileWidth || fileDirectory.ImageWidth || 0;
-    const height = fileDirectory.TileLength || fileDirectory.ImageLength || 0;
-    const nbytes = fileDirectory.BitsPerSample[0] / 8;
+    const nbytes = bitsPerSample[0] / 8;
+    const samplesPerPixel = parameters.samplesPerPixel ?? 1;
 
-    this.maxUncompressedSize = width * height * nbytes;
+    this.maxUncompressedSize =
+      parameters.tileWidth * parameters.tileHeight * nbytes * samplesPerPixel;
   }
 
   /** Decodes a compressed image block via the worker pool, caching by content hash. */

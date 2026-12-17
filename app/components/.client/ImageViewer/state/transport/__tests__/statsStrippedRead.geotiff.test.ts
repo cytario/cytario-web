@@ -1,6 +1,4 @@
-import { fromCustomClient } from "geotiff";
-
-import { SignalRoutedTiffSource } from "../SignalRoutedTiffSource";
+import { openTiff } from "../openTiff";
 
 // A hand-built TIFF with one strip per row — the shape a stripped OME-TIFF
 // (e.g. LuCa-class scans) presents to a whole-image stats read: thousands of
@@ -91,8 +89,7 @@ const openRouted = async (log: LoggedRequest[]) => {
       };
     },
   };
-  const tiff = await fromCustomClient(client as never, { cacheSize: Number.POSITIVE_INFINITY });
-  tiff.source = new SignalRoutedTiffSource(tiff.source, client);
+  const tiff = await openTiff(client as never);
   return tiff.getImage(0);
 };
 
@@ -100,14 +97,17 @@ describe("signal-carrying whole-image read of a stripped TIFF", () => {
   test("merges strips into few block requests, not one per strip", async () => {
     const log: LoggedRequest[] = [];
     const image = await openRouted(log);
-    const stripCount = image.fileDirectory.StripOffsets?.length ?? 0;
+    const stripCount = ((await image.fileDirectory.loadValue("StripOffsets")) as ArrayLike<unknown>)
+      .length;
     expect(stripCount).toBe(2048);
 
+    const requestsAfterOpen = log.length;
     const rasters = await image.readRasters({ signal: new AbortController().signal });
 
     expect(Array.from(rasters[0] as Uint8Array)).toEqual(Array.from(pixels));
-    // The signal-carrying read fans out one request per 64 KiB block, not one
-    // per strip: 1 MB of data is ~17 blocks, not 2,048 requests.
-    expect(log.length).toBeLessThanOrEqual(25);
+    // The offset arrays were loaded whole at open, so the read's 2,048 strip
+    // slices fan out in one tick and merge into 64 KiB blocks. geotiff 3 would
+    // otherwise fetch each offset element on its own, one request per strip.
+    expect(log.length - requestsAfterOpen).toBeLessThanOrEqual(25);
   });
 });
