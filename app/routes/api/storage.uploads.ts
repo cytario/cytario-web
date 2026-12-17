@@ -13,7 +13,6 @@ import { jsonError } from "~/.server/httpResponse";
 import { createLabel } from "~/.server/logging";
 import {
   MAX_PART_COUNT,
-  PRESIGN_EXPIRY_SECONDS,
   UploadPartCountError,
   planUploadParts,
   resolveUploadS3Access,
@@ -211,7 +210,7 @@ export const action = async (args: ActionFunctionArgs): Promise<Response> => {
     const body: BeginUploadResponse = {
       upload_id: row.id,
       part_count: row.partCount,
-      url_expires_seconds: PRESIGN_EXPIRY_SECONDS,
+      url_expires_seconds: access.maxPresignSeconds,
     };
 
     if (existing && storedParts) {

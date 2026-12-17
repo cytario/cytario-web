@@ -253,6 +253,31 @@ describe("POST /api/v1/:org/storage/uploads (begin)", () => {
     );
   });
 
+  test("begin reports the credential-clamped presign window, not the standing cap", async () => {
+    seedWritableConnection();
+    s3SendMock.mockResolvedValue({ UploadId: "s3-upload-1" });
+    vi.mocked(prisma.uploadSession.findFirst).mockResolvedValue(null);
+    vi.mocked(prisma.uploadSession.create).mockResolvedValue(storedRow() as never);
+
+    // 10 minutes of credential left: the minted part URLs can only be valid for
+    // ~9 minutes, so the advertised window must match that, not 3000s.
+    const response = await beginAction(
+      buildArgs(beginBody(), {
+        credentials: {
+          [CONNECTION_ID]: {
+            ...mock.credentials(),
+            Expiration: new Date(Date.now() + 10 * 60_000),
+          },
+        },
+      }),
+    );
+    const body = (await response.json()) as { url_expires_seconds: number };
+
+    expect(response.status).toBe(200);
+    expect(body.url_expires_seconds).toBeLessThanOrEqual(9 * 60 + 2);
+    expect(body.url_expires_seconds).toBeGreaterThanOrEqual(9 * 60 - 2);
+  });
+
   test("begin piggybacks the rate-limited stale sweep", async () => {
     seedWritableConnection();
     s3SendMock.mockResolvedValue({ UploadId: "s3-upload-1" });
