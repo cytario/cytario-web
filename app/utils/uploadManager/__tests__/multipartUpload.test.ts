@@ -101,6 +101,24 @@ describe("uploadFile", () => {
       { status: 200 },
     );
 
+  /**
+   * The part-URL endpoint rejects a page that runs past the upload's part
+   * count (the real route 400s on `from + count - 1 > partCount`), so the
+   * mock enforces the same bound — a client that over-asks fails here.
+   */
+  const partUrlsPage = (uploadId: string, partCount: number, url: string): Response => {
+    const params = new URL(url, "https://api").searchParams;
+    const from = Number.parseInt(params.get("from") ?? "1", 10);
+    const count = Number.parseInt(params.get("count") ?? "50", 10);
+    if (from + count - 1 > partCount) {
+      return new Response(
+        JSON.stringify({ error: "The requested part range exceeds the upload's part count" }),
+        { status: 400 },
+      );
+    }
+    return partUrlsResponse(uploadId, from, count);
+  };
+
   /** Default control-plane router: begin + one URL page per request, complete/abort. */
   const routeControlPlane =
     (uploadId: string, partCount: number, uploaded?: { partNumber: number; etag: string }[]) =>
@@ -109,10 +127,7 @@ describe("uploadFile", () => {
         return Promise.resolve(beginResponse(uploadId, partCount, uploaded));
       }
       if (url.includes("/part-urls")) {
-        const params = new URL(url, "https://api").searchParams;
-        const from = Number.parseInt(params.get("from") ?? "1", 10);
-        const count = Number.parseInt(params.get("count") ?? "50", 10);
-        return Promise.resolve(partUrlsResponse(uploadId, from, count));
+        return Promise.resolve(partUrlsPage(uploadId, partCount, url));
       }
       if (url.endsWith("/complete")) return Promise.resolve(completeResponse());
       return Promise.resolve(abortResponse());
@@ -133,14 +148,7 @@ describe("uploadFile", () => {
         return Promise.resolve(beginResponse("upload-1", 3));
       }
       if (path.includes("/part-urls")) {
-        const params = new URL(path, "https://api").searchParams;
-        return Promise.resolve(
-          partUrlsResponse(
-            "upload-1",
-            Number.parseInt(params.get("from") ?? "1", 10),
-            Number.parseInt(params.get("count") ?? "50", 10),
-          ),
-        );
+        return Promise.resolve(partUrlsPage("upload-1", 3, path));
       }
       if (path.endsWith("/complete")) return Promise.resolve(completeResponse());
       return Promise.resolve(abortResponse());
@@ -176,6 +184,37 @@ describe("uploadFile", () => {
       objectPath: "slide.ome.tiff",
       size: PART * 2 + PART / 2,
     });
+  });
+
+  test("the part-URL page request is clamped to the file's own part count", async () => {
+    const pageRequests: { from: number; count: number }[] = [];
+    fetchMock.mockImplementation((url: string) => {
+      const path = String(url);
+      if (path.endsWith("/storage/uploads")) {
+        return Promise.resolve(beginResponse("upload-1", 3));
+      }
+      if (path.includes("/part-urls")) {
+        const params = new URL(path, "https://api").searchParams;
+        pageRequests.push({
+          from: Number.parseInt(params.get("from") ?? "1", 10),
+          count: Number.parseInt(params.get("count") ?? "50", 10),
+        });
+        return Promise.resolve(partUrlsResponse("upload-1", 1, 3));
+      }
+      if (path.endsWith("/complete")) return Promise.resolve(completeResponse());
+      return Promise.resolve(abortResponse());
+    });
+
+    seedUpload(
+      "u1",
+      PART * 2 + PART / 2,
+      fakeTransport(async () => "etag"),
+    );
+
+    await uploadFile("u1", API_BASE, "conn-1");
+
+    expect(statusOf("u1")).toBe("completed");
+    expect(pageRequests).toEqual([{ from: 1, count: 3 }]);
   });
 
   test("single-part file: exactly one PUT with the full size", async () => {
@@ -236,14 +275,7 @@ describe("uploadFile", () => {
         return Promise.resolve(beginResponse("upload-1", 2, [{ partNumber: 1, etag: "etag-1" }]));
       }
       if (String(url).includes("/part-urls")) {
-        const params = new URL(String(url), "https://api").searchParams;
-        return Promise.resolve(
-          partUrlsResponse(
-            "upload-1",
-            Number.parseInt(params.get("from") ?? "1", 10),
-            Number.parseInt(params.get("count") ?? "50", 10),
-          ),
-        );
+        return Promise.resolve(partUrlsPage("upload-1", 2, String(url)));
       }
       return Promise.resolve(completeResponse());
     });
@@ -285,14 +317,7 @@ describe("uploadFile", () => {
         return Promise.resolve(beginResponse("upload-1", 2, [{ partNumber: 1, etag: "etag-1" }]));
       }
       if (String(url).includes("/part-urls")) {
-        const params = new URL(String(url), "https://api").searchParams;
-        return Promise.resolve(
-          partUrlsResponse(
-            "upload-1",
-            Number.parseInt(params.get("from") ?? "1", 10),
-            Number.parseInt(params.get("count") ?? "50", 10),
-          ),
-        );
+        return Promise.resolve(partUrlsPage("upload-1", 2, String(url)));
       }
       return Promise.resolve(completeResponse());
     });
@@ -342,14 +367,7 @@ describe("uploadFile", () => {
         return Promise.resolve(beginResponse("upload-1", 1, [{ partNumber: 1, etag: "etag-1" }]));
       }
       if (String(url).includes("/part-urls")) {
-        const params = new URL(String(url), "https://api").searchParams;
-        return Promise.resolve(
-          partUrlsResponse(
-            "upload-1",
-            Number.parseInt(params.get("from") ?? "1", 10),
-            Number.parseInt(params.get("count") ?? "50", 10),
-          ),
-        );
+        return Promise.resolve(partUrlsPage("upload-1", 1, String(url)));
       }
       return Promise.resolve(completeResponse());
     });
@@ -382,14 +400,7 @@ describe("uploadFile", () => {
         return Promise.resolve(beginResponse("upload-1", 2, [{ partNumber: 1, etag: "etag-1" }]));
       }
       if (String(url).includes("/part-urls")) {
-        const params = new URL(String(url), "https://api").searchParams;
-        return Promise.resolve(
-          partUrlsResponse(
-            "upload-1",
-            Number.parseInt(params.get("from") ?? "1", 10),
-            Number.parseInt(params.get("count") ?? "50", 10),
-          ),
-        );
+        return Promise.resolve(partUrlsPage("upload-1", 2, String(url)));
       }
       return Promise.resolve(completeResponse());
     });

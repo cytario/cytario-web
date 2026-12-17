@@ -215,14 +215,17 @@ export async function uploadFile(
       // URL pages are fetched as the transfer consumes them (shared,
       // deduplicated: several concurrent parts of the same page wait on one
       // control request), so a 10,000-part file never mints all its URLs at
-      // once and a resume only mints the parts it still needs.
+      // once and a resume only mints the parts it still needs. The last page
+      // is clamped to the plan: the part-URL endpoint rejects a range that
+      // runs past the upload's part count.
       const urlPages = new Map<number, Promise<Map<number, string>>>();
       const partUrl = (partNumber: number): Promise<string> => {
         const pageFrom = Math.floor((partNumber - 1) / URL_PAGE_SIZE) * URL_PAGE_SIZE + 1;
         let page = urlPages.get(pageFrom);
         if (!page) {
+          const pageCount = Math.min(URL_PAGE_SIZE, partCount - pageFrom + 1);
           page = withRetries(
-            () => listPartUrls(apiBase, beginResponse.upload_id, pageFrom, URL_PAGE_SIZE, signal),
+            () => listPartUrls(apiBase, beginResponse.upload_id, pageFrom, pageCount, signal),
             { signal, attempts: 3 },
           );
           urlPages.set(pageFrom, page);
