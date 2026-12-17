@@ -1,4 +1,4 @@
-import { MAX_CHANNELS } from "@hms-dbmi/viv";
+import { MAX_CHANNELS } from "@cytario/viv";
 
 /** viv's rendering cap on simultaneously composited channels (see MAX_CHANNELS). */
 export const MAX_VISIBLE_CHANNELS = MAX_CHANNELS;

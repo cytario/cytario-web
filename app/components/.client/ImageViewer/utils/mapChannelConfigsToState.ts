@@ -1,4 +1,4 @@
-import { MAX_CHANNELS } from "@hms-dbmi/viv";
+import { MAX_CHANNELS } from "@cytario/viv";
 
 import { ChannelsStateColumns, ChannelsState, Selection } from "../state/store/types";
 

@@ -1,4 +1,4 @@
-import { loadOmeZarrFromStore, type RootAttrs } from "@hms-dbmi/viv";
+import { loadOmeZarrFromStore, type RootAttrs } from "@cytario/viv";
 
 import { parseNominalMagnification } from "./loadOmeTiffWithCredentials";
 import type { Image, Loader } from "../store/core/ome.tif.types";

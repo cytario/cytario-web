@@ -1,4 +1,4 @@
-import { loadOmeTiff } from "@hms-dbmi/viv";
+import { loadOmeTiff } from "@cytario/viv";
 import { fromCustomClient } from "geotiff";
 
 import { ensureDecoderPool } from "../decoders/genericDecoder";

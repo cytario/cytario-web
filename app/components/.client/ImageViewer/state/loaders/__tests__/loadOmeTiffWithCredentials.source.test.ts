@@ -19,7 +19,7 @@ vi.mock("geotiff", () => ({
   fromCustomClient: vi.fn(async () => geotiff),
 }));
 
-vi.mock("@hms-dbmi/viv", () => ({
+vi.mock("@cytario/viv", () => ({
   loadOmeTiff: vi.fn(async (_url: string, { source }: { source: typeof geotiff }) => {
     sourceSeenByViv = source.source;
     return { data: [{}, {}], metadata: { Pixels: { Type: "uint16", Channels: [] } } };

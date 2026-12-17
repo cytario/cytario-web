@@ -1,5 +1,5 @@
+import { MultiscaleImageLayer, ColorPaletteExtension, SIGNAL_ABORTED } from "@cytario/viv";
 import { PickingInfo } from "@deck.gl/core";
-import { MultiscaleImageLayer, ColorPaletteExtension, SIGNAL_ABORTED } from "@hms-dbmi/viv";
 import { useCallback, useMemo } from "react";
 
 import { AbandonedTileAbortingTileset } from "./AbandonedTileAbortingTileset";

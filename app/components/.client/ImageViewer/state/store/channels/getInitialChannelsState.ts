@@ -1,4 +1,4 @@
-import type { SupportedDtype } from "@vivjs/types";
+import type { SupportedDtype } from "@cytario/viv";
 
 import { CATEGORICAL_COLORS } from "../../../components/sidebar/SectionRow/ColorPicker/utils";
 import { getDtypeMax } from "../../../utils/getDtypeMax";

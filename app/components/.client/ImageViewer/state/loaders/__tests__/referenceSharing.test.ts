@@ -116,7 +116,7 @@ describe("loadOmeTiffWithCredentials reference-sharing (geotiff → viv pipeline
   });
 
   test("viv's resolveMetadata drops the stripped levels once the mutation ran", async () => {
-    const { loadOmeTiff } = await import("@hms-dbmi/viv");
+    const { loadOmeTiff } = await import("@cytario/viv");
     const omexml = wrap(
       omeImage("0", { sizeC: 2, tiffData: [`<TiffData IFD="0" PlaneCount="2"/>`] }),
       omeImage("1", { sizeC: 3, tiffData: [`<TiffData IFD="2"/>`] }),
