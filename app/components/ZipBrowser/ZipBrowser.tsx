@@ -52,6 +52,7 @@ const formatBytes = (bytes: number): string => {
 
 export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
   const [index, setIndex] = useState<ZipIndex | null>(null);
+  const [archiveSize, setArchiveSize] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [selected, setSelected] = useState<MemberNode | null>(null);
@@ -92,6 +93,7 @@ export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
           setSelected(null);
           setPreview(null);
           setPreviewError(null);
+          setArchiveSize(size);
           setIndex(result);
         }
       })();
@@ -138,6 +140,7 @@ export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
         const { httpsUrl } = resolveResourceId(resourceId);
         const blob = await extractZipMember(signedFetch, httpsUrl, node.member, {
           maxUncompressed: MAX_MEMBER_PREVIEW_BYTES,
+          fileSize: archiveSize ?? undefined,
         });
         if (sequence !== extractionSequenceRef.current) return;
 
@@ -164,13 +167,14 @@ export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
         if (sequence === extractionSequenceRef.current) setExtracting(false);
       }
     },
-    [resourceId, signedFetch],
+    [resourceId, signedFetch, archiveSize],
   );
 
   const handleRetry = useCallback(() => {
     releaseMemberSources(resourceId);
     reloadSequenceRef.current += 1;
     setIndex(null);
+    setArchiveSize(null);
     setError(null);
     setSelected(null);
     setPreview(null);
@@ -318,6 +322,10 @@ interface MemberTreeProps {
 }
 
 const MemberTree = ({ nodes, selected, onSelect }: MemberTreeProps) => {
+  // Roving tabindex: exactly one row is reachable by Tab (the selected one,
+  // else the first), the rest are arrow-key reachable.
+  const activeId = selected?.id ?? nodes[0]?.id;
+
   if (nodes.length === 0) {
     return <p className="p-2 text-sm text-muted-foreground">The archive is empty.</p>;
   }
@@ -329,6 +337,7 @@ const MemberTree = ({ nodes, selected, onSelect }: MemberTreeProps) => {
           node={node}
           depth={0}
           selected={selected}
+          activeId={activeId}
           onSelect={onSelect}
         />
       ))}
@@ -340,17 +349,19 @@ const MemberTreeRow = ({
   node,
   depth,
   selected,
+  activeId,
   onSelect,
 }: {
   node: MemberNode;
   depth: number;
   selected: MemberNode | null;
+  activeId: string | undefined;
   onSelect: (node: MemberNode) => void;
 }) => {
-  const rowRef = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
   const isDirectory = node.type === "directory";
   const isSelected = selected?.path === node.path && selected.type === node.type;
+  const tabIndex = node.id === activeId ? 0 : -1;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     // Arrow-key tree navigation: siblings vertically, folders expand with
@@ -393,8 +404,7 @@ const MemberTreeRow = ({
           aria-expanded={expanded}
           aria-level={depth + 1}
           aria-selected={isSelected}
-          tabIndex={-1}
-          ref={rowRef}
+          tabIndex={tabIndex}
           onKeyDown={handleKeyDown}
           className={`flex w-full items-center gap-1 rounded-md px-1 py-0.5 text-left text-sm hover:bg-accent ${
             isSelected ? "bg-primary/10" : ""
@@ -414,6 +424,7 @@ const MemberTreeRow = ({
                 node={child}
                 depth={depth + 1}
                 selected={selected}
+                activeId={activeId}
                 onSelect={onSelect}
               />
             ))
@@ -428,8 +439,7 @@ const MemberTreeRow = ({
       role="treeitem"
       aria-selected={isSelected}
       aria-level={depth + 1}
-      tabIndex={-1}
-      ref={rowRef}
+      tabIndex={tabIndex}
       onKeyDown={handleKeyDown}
       className={`flex w-full items-center gap-1 rounded-md px-1 py-0.5 text-left text-sm hover:bg-accent ${
         isSelected ? "bg-primary/10" : ""

@@ -70,6 +70,12 @@ describe("ZipBrowser", () => {
     screen.getByText("reports").click();
     expect(await screen.findByText("summary.csv")).toBeInTheDocument();
     expect(await screen.findByText("3 members", { exact: false })).toBeInTheDocument();
+
+    // Roving tabindex: exactly one tree row is reachable by Tab.
+    const reachableRows = screen
+      .getAllByRole("treeitem")
+      .filter((row) => row.getAttribute("tabindex") === "0");
+    expect(reachableRows).toHaveLength(1);
   });
 
   test("extracts and renders a markdown member on selection", async () => {
