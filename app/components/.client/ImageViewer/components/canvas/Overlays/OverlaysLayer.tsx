@@ -12,7 +12,6 @@ import { blendMarkerColor, MarkerProps } from "./markerUniforms";
 import { type CellMarker, type OverlayConfig } from "../../../state/store/types";
 import { OVERLAY_CACHE_NS, getCachedTile } from "../../../utils/sharedTileCache";
 import { OVERLAY_POLYGON_TILE_LIMIT } from "~/utils/db/getGeomQuery";
-import { getTileDataWasm } from "~/utils/db/getTileDataWasm";
 import { overlayConfigHash } from "~/utils/db/overlayConfig";
 import { shouldReportOverlayError } from "~/utils/db/overlayErrorOnce";
 
@@ -179,9 +178,10 @@ export const OverlaysLayer = ({
 
       // Shared across panels: the 2nd ImagePanel reuses the 1st panel's DuckDB result.
       const cacheKey = `${resourceId}|${index.z}-${index.x}-${index.y}|${allMarkerKeys.join(",")}|${configHash}`;
-      const data = await getCachedTile(OVERLAY_CACHE_NS, cacheKey, () =>
-        getTileDataWasm(resourceId, index, allMarkerKeys, overlayConfig),
-      );
+      const data = await getCachedTile(OVERLAY_CACHE_NS, cacheKey, async () => {
+        const { getTileDataWasm } = await import("~/utils/db/getTileDataWasm");
+        return getTileDataWasm(resourceId, index, allMarkerKeys, overlayConfig);
+      });
 
       return data;
     } catch (error) {
