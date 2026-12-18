@@ -269,6 +269,13 @@ describe("createSignedFetch", () => {
     expect(url).toContain("response-cache-control=private%2C%20no-cache");
   });
 
+  test("appends no-cache response-cache-control for annotation sidecars", async () => {
+    const sf = createSignedFetch(() => mockCredentials, mockConfig);
+    await sf("https://bucket.s3.eu-central-1.amazonaws.com/dir/slide.annotations.set-a.json");
+    const [url] = mockFetch.mock.calls[0];
+    expect(url).toContain("response-cache-control=private%2C%20no-cache");
+  });
+
   test("classifies OME-Zarr chunk paths as image data", async () => {
     const sf = createSignedFetch(() => mockCredentials, mockConfig);
     await sf("https://bucket.s3.eu-central-1.amazonaws.com/image.zarr/0/0/0");
