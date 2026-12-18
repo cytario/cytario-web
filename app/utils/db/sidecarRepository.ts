@@ -1,4 +1,5 @@
 import { liveCredentials, resolveResourceId } from "../connectionsStore/selectors";
+import { mapWithConcurrency } from "../limitConcurrency";
 import { listObjectsClient } from "../listObjects/listObjectsClient";
 import { constructS3Url, s3KeyFromUri } from "../resourceId";
 import {
@@ -8,6 +9,10 @@ import {
   type SidecarKind,
 } from "../sidecarKey";
 import { createSignedFetch, type SignedFetch } from "../signedFetch";
+
+/** Sidecar GETs run in parallel up to this cap — well under the browser's
+ *  6-connection per-origin limit, so the image's range reads never queue. */
+const SIDECAR_READ_CONCURRENCY = 4;
 
 /**
  * Transport for sidecar files (annotations, settings, …) in the customer's S3
@@ -42,7 +47,7 @@ export class SidecarRepository {
     const { connectionId, credentials, region, endpoint, s3Uri, connectionConfig } =
       resolveResourceId(resourceId);
     const prefix = s3KeyFromUri(getSidecarKeyPrefix(s3Uri, kind));
-    const { contents } = await listObjectsClient(
+    const { contents, isCapped } = await listObjectsClient(
       {
         id: connectionId,
         bucketName: connectionConfig.bucketName,
@@ -52,21 +57,34 @@ export class SidecarRepository {
       credentials,
       { prefix, recursive: true },
     );
+    if (isCapped) {
+      console.warn(
+        `[sidecar] the listing for ${prefix} hit the page cap — some owners' sidecars may be missing`,
+      );
+    }
 
     const httpsUrlFor = (key: string) =>
       constructS3Url({ bucketName: connectionConfig.bucketName, region, endpoint }, key);
 
-    const byOwner: Record<string, T> = {};
-    for (const object of contents) {
-      const key = object.Key;
-      if (!key) continue;
-      const owner = parseOwnerFromKey(key, kind);
-      if (!owner) continue;
-      const content = await SidecarRepository.readViaSignedFetch<T>(
-        key,
-        httpsUrlFor(key),
-        signedFetch,
+    const candidates = contents
+      .map((object) => object.Key)
+      .filter((key): key is string => Boolean(key))
+      .map((key) => ({ key, owner: parseOwnerFromKey(key, kind) }))
+      .filter(
+        (candidate): candidate is { key: string; owner: string } => candidate.owner !== undefined,
       );
+
+    const fetched = await mapWithConcurrency(
+      candidates,
+      SIDECAR_READ_CONCURRENCY,
+      async ({ key, owner }) => ({
+        owner,
+        content: await SidecarRepository.readViaSignedFetch<T>(key, httpsUrlFor(key), signedFetch),
+      }),
+    );
+
+    const byOwner: Record<string, T> = {};
+    for (const { owner, content } of fetched) {
       if (content !== undefined) byOwner[owner] = content;
     }
     return byOwner;
@@ -102,6 +120,21 @@ export class SidecarRepository {
     });
     if (!response.ok) {
       throw new Error(`Failed to write the sidecar (HTTP ${response.status})`);
+    }
+  }
+
+  /** Delete the owner's sidecar. S3 DELETE is idempotent (204 also for a missing
+   *  key), so a retry after a partially-completed flush is safe. */
+  async delete(kind: SidecarKind): Promise<void> {
+    const { connectionId, region, endpoint, s3Uri, connectionConfig } = resolveResourceId(
+      this.resourceId,
+    );
+    const key = s3KeyFromUri(getSidecarKey(s3Uri, kind, this.owner));
+    const url = constructS3Url({ bucketName: connectionConfig.bucketName, region, endpoint }, key);
+    const signedFetch = createSignedFetch(liveCredentials(connectionId), region, connectionId);
+    const response = await signedFetch(url, { method: "DELETE" });
+    if (!response.ok) {
+      throw new Error(`Failed to delete the sidecar (HTTP ${response.status})`);
     }
   }
 }

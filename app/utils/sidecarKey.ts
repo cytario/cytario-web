@@ -59,14 +59,12 @@ export function isSidecarFilename(name: string): boolean {
   );
 }
 
-/** Path is a settings sidecar — same grammar as `parseOwnerFromKey`, for URL
- *  pathnames as well as filenames (the leading `/` is a valid separator). */
-export function isSettingsSidecarPath(path: string): boolean {
-  return parseOwnerFromKey(path, "settings") !== undefined;
-}
-
-/** Path is an annotation sidecar — the annotations counterpart of
- *  `isSettingsSidecarPath`. */
-export function isAnnotationsSidecarPath(path: string): boolean {
-  return parseOwnerFromKey(path, "annotations") !== undefined;
+/** Path is a settings or annotations sidecar — same grammar as
+ *  `parseOwnerFromKey`, for URL pathnames as well as filenames (the leading
+ *  `/` is a valid separator). */
+export function isSidecarPath(path: string): boolean {
+  return (
+    parseOwnerFromKey(path, "settings") !== undefined ||
+    parseOwnerFromKey(path, "annotations") !== undefined
+  );
 }

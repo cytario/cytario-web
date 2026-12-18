@@ -156,6 +156,45 @@ describe("SidecarRepository.readAll", () => {
     expect(signedFetch).not.toHaveBeenCalled();
   });
 
+  test("warns when the prefix listing hit its page cap", async () => {
+    mockResolvedResource();
+    listObjectsClientMock.mockResolvedValue({
+      contents: [{ Key: "data/settings.user-a.json" }],
+      commonPrefixes: [],
+      isCapped: true,
+    });
+    const signedFetch = signedFetchFor({ "settings.user-a.json": { views: [] } });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await SidecarRepository.readAll(resourceId, "settings", signedFetch);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("page cap"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("reads sidecars in parallel up to the cap, not one round-trip per file", async () => {
+    mockResolvedResource();
+    const keys = Array.from({ length: 8 }, (_, index) => `data/settings.user-${index}.json`);
+    mockKeys(...keys);
+
+    let inFlight = 0;
+    let peak = 0;
+    const signedFetch = vi.fn(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return new Response(JSON.stringify({ views: [] }));
+    });
+
+    const result = await SidecarRepository.readAll(resourceId, "settings", signedFetch);
+
+    expect(Object.keys(result)).toHaveLength(8);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
+
   test("skips a sidecar whose response is not ok", async () => {
     mockResolvedResource();
     mockKeys("data/settings.user-a.json");
@@ -205,6 +244,35 @@ describe("SidecarRepository.write", () => {
     try {
       await expect(
         new SidecarRepository(resourceId, "user-a").write("settings", { views: [] }),
+      ).rejects.toThrow(/HTTP 403/);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+  test("DELETEs the owner's sidecar through the signed fetch", async () => {
+    mockResolvedResource();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    try {
+      await new SidecarRepository(resourceId, "set-a").delete("annotations");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(url).toContain("/test-bucket/data/slide.annotations.set-a.json");
+      expect(init.method).toBe("DELETE");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("throws when the DELETE is rejected", async () => {
+    mockResolvedResource();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("denied", { status: 403 }));
+    try {
+      await expect(
+        new SidecarRepository(resourceId, "set-a").delete("annotations"),
       ).rejects.toThrow(/HTTP 403/);
     } finally {
       fetchSpy.mockRestore();
