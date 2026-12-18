@@ -9,6 +9,7 @@ import { AdditivePolygonLayer } from "./AdditivePolygonLayer";
 import { AdditiveScatterplotLayer } from "./AdditiveScatterplotLayer";
 import { getPolygon } from "./getPolygon";
 import { blendMarkerColor, MarkerProps } from "./markerUniforms";
+import { SingleFrameTileset, frameBoundsOf } from "./SingleFrameTileset";
 import { type CellMarker, type OverlayConfig } from "../../../state/store/types";
 import { OVERLAY_CACHE_NS, getCachedTile } from "../../../utils/sharedTileCache";
 import { isPointMode } from "~/utils/db/getGeomQuery";
@@ -35,6 +36,10 @@ interface OverlaysLayerProps {
   strokeOpacity: number;
   loadTile: (id: string) => void;
   finishTile: (id: string) => void;
+  /** Fetch the overlay once for the whole rendered frame instead of per screen
+   *  tile — a static surface (the capture deck) never pans, so a tile grid
+   *  would only multiply full scans of the parquet. */
+  frameQuery?: boolean;
   /** Bound at the React call site (useToast) — deck layers live outside the tree. */
   showToast?: (toast: Omit<ToastData, "id">) => void;
 }
@@ -160,6 +165,7 @@ export const OverlaysLayer = ({
   strokeOpacity,
   loadTile,
   finishTile,
+  frameQuery = false,
   showToast,
 }: OverlaysLayerProps) => {
   // Config participates in cache/error identity: reconfiguring must invalidate cached
@@ -171,16 +177,20 @@ export const OverlaysLayer = ({
     showToast?.({ variant: "error", message });
   };
 
-  const getTileData = async ({ id, index }: TileLoadProps): Promise<Table | null> => {
+  const getTileData = async ({ id, index, bbox }: TileLoadProps): Promise<Table | null> => {
     loadTile(id);
 
     try {
       const allMarkerKeys = Object.keys(fileMarkers);
+      // A frame query covers the whole rendered rectangle, so its result must
+      // never be served for a screen tile at the same index.
+      const bounds = frameQuery ? frameBoundsOf(bbox) : null;
+      const scope = bounds ? `frame:${bounds.join(",")}` : `${index.z}-${index.x}-${index.y}`;
 
       // Shared across panels: the 2nd ImagePanel reuses the 1st panel's DuckDB result.
-      const cacheKey = `${resourceId}|${index.z}-${index.x}-${index.y}|${allMarkerKeys.join(",")}|${configHash}`;
+      const cacheKey = `${resourceId}|${scope}|${allMarkerKeys.join(",")}|${configHash}`;
       const data = await getCachedTile(OVERLAY_CACHE_NS, cacheKey, () =>
-        getTileDataWasm(resourceId, index, allMarkerKeys, overlayConfig),
+        getTileDataWasm(resourceId, index, allMarkerKeys, overlayConfig, bounds),
       );
 
       return data;
@@ -204,6 +214,7 @@ export const OverlaysLayer = ({
     maxZoom,
     minZoom,
     extent: [0, 0, imageWidth, imageHeight],
+    ...(frameQuery ? { TilesetClass: SingleFrameTileset } : {}),
 
     updateTriggers: {
       getTileData: [resourceId, Object.keys(fileMarkers).join(","), configHash],

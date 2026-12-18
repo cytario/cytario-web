@@ -67,6 +67,9 @@ type Config = {
   classes: OverlayClassConfig[];
 };
 
+/** Level-0 rectangle a query covers; derived from the tile index when omitted. */
+export type QueryBounds = [number, number, number, number];
+
 /** Geometry parsed from its stored encoding into a GEOMETRY value. */
 function geomExpression(anchor: OverlayGeometryAnchor, geomColumn: string): string {
   return anchor.encoding === "wkb"
@@ -98,9 +101,10 @@ function buildAnchoredSelect(
   tileIndex: TileIndex,
   idColumn: string,
   isPointMode: boolean,
+  bounds?: QueryBounds,
 ): string {
   const geom = geomExpression(anchor, geomColumn);
-  const [minX, minY, maxX, maxY] = getTileBoundingBox(tileIndex);
+  const [minX, minY, maxX, maxY] = bounds ?? getTileBoundingBox(tileIndex);
   const c = anchor.covering;
   // Overlap prefilter (row-group pruning) + centroid ownership: a polygon
   // straddling a tile boundary would match both tiles' overlap predicate and
@@ -147,8 +151,9 @@ export function getGeomQuery(
   tileIndex: TileIndex,
   markerColumns: string[] = [],
   config?: Config | null,
+  bounds?: QueryBounds,
 ): string {
-  const [minX, minY, maxX, maxY] = getTileBoundingBox(tileIndex);
+  const [minX, minY, maxX, maxY] = bounds ?? getTileBoundingBox(tileIndex);
 
   if (config) {
     const bitmaskExpression = buildBitmaskExpressionFromClasses(config.classes);
@@ -164,6 +169,7 @@ export function getGeomQuery(
         tileIndex,
         id,
         isPointMode(tileIndex.z),
+        bounds,
       );
     }
 

@@ -155,12 +155,13 @@ export const CaptureDeck = ({
     [],
   );
 
-  // The framed view never moves, so waiting for it to settle only delays the capture.
+  // The framed view never moves, so waiting for it to settle only delays the capture;
+  // the overlay layers likewise fetch the whole frame in one query rather than per tile.
   const {
     layers: viewerLayers,
     effects,
     layerFilter,
-  } = useViewerLayers(imagePanelId, false, excludeAnnotationId, observer, 0);
+  } = useViewerLayers(imagePanelId, false, excludeAnnotationId, observer, 0, true);
   const layers = useMemo(
     () =>
       pixelScale === 1

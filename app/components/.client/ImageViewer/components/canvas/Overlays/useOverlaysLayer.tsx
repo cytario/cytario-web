@@ -19,7 +19,7 @@ import { useTilesLoading } from "../../../utils/useTilesLoading";
 import { DEFAULT_OVERLAYS_FILL_OPACITY } from "~/utils/overlayDefaults";
 
 /** Creates the overlay marker layers for one image panel. */
-export const useOverlaysLayers = (imagePanelId: number): CytarioLayerResult => {
+export const useOverlaysLayers = (imagePanelId: number, frameQuery = false): CytarioLayerResult => {
   const { toast } = useToast();
   const metadata = useViewerStore(select.metadata);
   const minZoom = useViewerStore(select.minZoom);
@@ -59,6 +59,7 @@ export const useOverlaysLayers = (imagePanelId: number): CytarioLayerResult => {
         strokeOpacity: showCellOutline ? 1 : 0,
         loadTile,
         finishTile,
+        frameQuery,
         showToast: toast,
       });
     });
@@ -70,6 +71,7 @@ export const useOverlaysLayers = (imagePanelId: number): CytarioLayerResult => {
     maxZoom,
     fillOpacity,
     showCellOutline,
+    frameQuery,
     loadTile,
     finishTile,
     toast,

@@ -5,6 +5,8 @@ import type { CellMarker, OverlayConfig } from "../../../../state/store/types";
 import { AdditiveScatterplotLayer } from "../AdditiveScatterplotLayer";
 import { createMarkerProps } from "../markerUniforms";
 import { OverlaysLayer } from "../OverlaysLayer";
+import { SingleFrameTileset } from "../SingleFrameTileset";
+import { getTileDataWasm } from "~/utils/db/getTileDataWasm";
 
 // deck.gl's TileLayer constructor pulls in the whole runtime (luma.gl, gl
 // matrices, etc.) which happy-dom can't handle. We only care about the
@@ -17,6 +19,7 @@ vi.mock("@deck.gl/geo-layers", () => ({
       this.props = props;
     }
   },
+  _Tileset2D: class {},
 }));
 
 vi.mock("@deck.gl/layers", () => ({
@@ -35,6 +38,16 @@ vi.mock("../AdditivePolygonLayer", () => ({
   AdditivePolygonLayer: class {
     constructor(public props: Record<string, unknown>) {}
   },
+}));
+
+vi.mock("../../../../utils/sharedTileCache", () => ({
+  OVERLAY_CACHE_NS: {},
+  getCachedTile: (_ns: object, _key: string, fetcher: (signal: AbortSignal) => Promise<unknown>) =>
+    fetcher(new AbortController().signal),
+}));
+
+vi.mock("~/utils/db/getTileDataWasm", () => ({
+  getTileDataWasm: vi.fn().mockRejectedValue(new Error("tile query failed")),
 }));
 
 const showToast = vi.fn();
@@ -143,6 +156,53 @@ describe("OverlaysLayer", () => {
     const getTileDataAfter = (after.props.updateTriggers as { getTileData: unknown[] }).getTileData;
 
     expect(getTileDataBefore).toEqual(getTileDataAfter);
+  });
+
+  test("a live panel keeps the viewport tile grid, a static frame queries once", () => {
+    expect(buildLayer({ frameQuery: false }).props.TilesetClass).toBeUndefined();
+    expect(buildLayer({ frameQuery: true }).props.TilesetClass).toBe(SingleFrameTileset);
+  });
+
+  test("a frame query asks for the whole framed rectangle, not the tile's own box", async () => {
+    vi.mocked(getTileDataWasm).mockResolvedValueOnce(null);
+    const layer = buildLayer({ frameQuery: true }) as unknown as {
+      props: { getTileData: (t: unknown) => Promise<unknown> };
+    };
+
+    await layer.props.getTileData({
+      id: "frame",
+      index: { z: -4, x: 0, y: 0 },
+      bbox: { left: 0, top: 0, right: 3000, bottom: 2000 },
+    });
+
+    expect(vi.mocked(getTileDataWasm)).toHaveBeenCalledWith(
+      "res-1",
+      { z: -4, x: 0, y: 0 },
+      ["marker_positive_CD3"],
+      null,
+      [0, 0, 3000, 2000],
+    );
+  });
+
+  test("a live tile query keeps asking for its own tile box", async () => {
+    vi.mocked(getTileDataWasm).mockResolvedValueOnce(null);
+    const layer = buildLayer({ frameQuery: false }) as unknown as {
+      props: { getTileData: (t: unknown) => Promise<unknown> };
+    };
+
+    await layer.props.getTileData({
+      id: "tile-1",
+      index: { z: 0, x: 0, y: 0 },
+      bbox: { left: 0, top: 0, right: 512, bottom: 512 },
+    });
+
+    expect(vi.mocked(getTileDataWasm)).toHaveBeenCalledWith(
+      "res-1",
+      { z: 0, x: 0, y: 0 },
+      ["marker_positive_CD3"],
+      null,
+      null,
+    );
   });
 
   test("polygon-mode tiles without a geom column render a point sub-layer instead of throwing", () => {
