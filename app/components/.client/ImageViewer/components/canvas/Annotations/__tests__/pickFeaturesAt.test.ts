@@ -36,6 +36,38 @@ describe("pickFeaturesAt", () => {
     expect(routed.annotations).toHaveLength(0);
   });
 
+  test("keeps only the topmost channel pick per panel — the channels composite's sublayers all pick at the same point", () => {
+    const topmost = pick("tile-sub-layer-…-Tiled-Image-channels-7", {});
+    const routed = pickFeaturesAt(
+      deck([
+        topmost,
+        pick("tile-sub-layer-…-Tiled-Image-channels-7", {}),
+        pick("Background-Image-channels-7", {}),
+      ]),
+      5,
+      5,
+      makeState(),
+    );
+    expect(routed.channelPicks).toEqual([topmost]);
+  });
+
+  test("a second panel's channel pick at the same point survives the dedupe", () => {
+    const panelA = pick("tile-sub-layer-…-Tiled-Image-channels-0", {});
+    const panelB = pick("tile-sub-layer-…-Tiled-Image-channels-1", {});
+    const routed = pickFeaturesAt(
+      deck([
+        panelA,
+        pick("Background-Image-channels-0", {}),
+        panelB,
+        pick("Background-Image-channels-1", {}),
+      ]),
+      5,
+      5,
+      makeState(),
+    );
+    expect(routed.channelPicks).toEqual([panelA, panelB]);
+  });
+
   test("routes overlay picks by the overlay id prefix", () => {
     const routed = pickFeaturesAt(deck([pick("MarkersLayer-3", {})]), 5, 5, makeState());
     expect(routed.overlayPicks).toHaveLength(1);
