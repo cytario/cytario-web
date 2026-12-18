@@ -10,7 +10,6 @@ import { SECTION_GRID_3COL_WIDTH } from "../SectionRow/SectionGrid";
 import { VIEWER_SECTIONS } from "../sections";
 import { Section } from "~/components/Section/Section";
 import { SectionSlider } from "~/components/Section/SectionSlider";
-import { isPointMode } from "~/utils/db/getGeomQuery";
 
 /** Sidebar overlays control: add, toggle, delete overlay layers. */
 export const OverlaysSection = () => {
@@ -19,10 +18,6 @@ export const OverlaysSection = () => {
   const setFillOpacity = useViewerStore(select.setOverlaysFillOpacity);
   const showCellOutline = useViewerStore(select.showCellOutline);
   const setShowCellOutline = useViewerStore(select.setShowCellOutline);
-  // Subscribe to the derived boolean, not the raw zoom: the outline toggle only
-  // depends on whether the zoom is in point mode, so re-rendering this section
-  // on every zoom/pan frame was wasted work. Hide outline in point mode.
-  const isInPointMode = useViewerStore((state) => isPointMode(state.viewStateActive?.zoom ?? 0));
   // A local open has no bucket to load overlay parquets from.
   const isLocalSource = useIsLocalSource();
 
@@ -66,7 +61,6 @@ export const OverlaysSection = () => {
               icon={showCellOutline ? "CircleDot" : "Circle"}
               label={showCellOutline ? "Hide outlines" : "Show outlines"}
               onPress={() => setShowCellOutline(!showCellOutline)}
-              isDisabled={isInPointMode}
               variant="ghost"
               size="xs"
             />

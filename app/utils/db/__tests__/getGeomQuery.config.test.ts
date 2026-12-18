@@ -1,4 +1,4 @@
-import { getGeomQuery } from "../getGeomQuery";
+import { OVERLAY_POLYGON_TILE_LIMIT, getGeomQuery } from "../getGeomQuery";
 import type { OverlayClassConfig, OverlayColumnsConfig } from "../overlayConfig";
 
 const columns = (overrides: Partial<OverlayColumnsConfig> = {}): OverlayColumnsConfig => ({
@@ -40,7 +40,7 @@ describe("getGeomQuery with config", () => {
     expect(sql).toContain(`(CAST(CAST("is_tumor" AS BOOLEAN) AS INTEGER) << 0)`);
     expect(sql).toContain(`"we'ird col"`);
     expect(sql).toContain(`"object" as id`);
-    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText("geom")) as geom`);
+    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText("geom"))`);
     expect(sql).toContain(`"x" as x`);
     expect(sql).toContain(`"y" as y`);
   });
@@ -72,20 +72,29 @@ describe("getGeomQuery with config", () => {
     });
 
     expect(sql).toContain(`"cell_id" as id`);
-    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText("boundary")) as geom`);
+    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText("boundary"))`);
     expect(sql).toContain(`"centroid_x" as x`);
     expect(sql).toContain(`"centroid_y" as y`);
     expect(sql).toContain(`"centroid_x" BETWEEN`);
     expect(sql).toContain(`"centroid_y" BETWEEN`);
   });
 
-  test("skips the geometry projection in point mode", () => {
+  test("guards the geometry projection on the tile's row count", () => {
+    const sql = getGeomQuery(s3Uri, tileIndex, [], {
+      columns: columns(),
+      classes: [booleanClass("is_tumor")],
+    });
+
+    expect(sql).toContain(`count(*) OVER () <= ${OVERLAY_POLYGON_TILE_LIMIT}`);
+  });
+
+  test("projects the geometry at every zoom — only the row count drops it", () => {
     const sql = getGeomQuery(s3Uri, { z: -5, x: 0, y: 0 }, [], {
       columns: columns(),
       classes: [booleanClass("is_tumor")],
     });
 
-    expect(sql).not.toContain("ST_AsWKB");
+    expect(sql).toContain("ST_AsWKB");
     expect(sql).toContain(`"object" as id`);
     expect(sql).toContain("marker_bitmask");
   });
@@ -113,7 +122,7 @@ describe("getGeomQuery with config", () => {
       classes: [booleanClass("is_tumor")],
     });
 
-    expect(sql).toContain(`ST_AsWKB(ST_GeomFromWKB("geom")) as geom`);
+    expect(sql).toContain(`ST_AsWKB(ST_GeomFromWKB("geom"))`);
   });
 
   test("polygon mode defaults to WKT parsing when no encoding is recorded", () => {
@@ -122,11 +131,11 @@ describe("getGeomQuery with config", () => {
       classes: [booleanClass("is_tumor")],
     });
 
-    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText("geom")) as geom`);
+    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText("geom"))`);
     expect(sql).not.toContain("ST_GeomFromWKB");
   });
 
-  test("point mode without a geometry column renders the unchanged point SQL", () => {
+  test("a geometry-less config projects points only at any zoom", () => {
     const sql = getGeomQuery(s3Uri, { z: -5, x: 0, y: 0 }, [], {
       columns: columns({ geometry: "" }),
       classes: [booleanClass("is_tumor")],
@@ -167,7 +176,7 @@ describe("getGeomQuery with config", () => {
   test("keeps the legacy layout when no config is supplied", () => {
     const sql = getGeomQuery(s3Uri, tileIndex, ["marker_positive_cd4"]);
     expect(sql).toContain(`object as id`);
-    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText(geom)) as geom`);
+    expect(sql).toContain(`ST_AsWKB(ST_GeomFromText(geom))`);
     expect(sql).toContain(`(CAST(CAST("marker_positive_cd4" AS BOOLEAN) AS INTEGER) << 0)`);
   });
 });
