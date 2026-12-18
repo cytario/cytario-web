@@ -167,11 +167,11 @@
     "@commitlint/cli": ">=19.8.1",
     "@commitlint/config-conventional": ">=19.8.1",
     "@eslint/js": "^9.39.5",
-    "@semantic-release/commit-analyzer": "^13.0.1",
-    "@semantic-release/exec": "^7.0.3",
-    "@semantic-release/github": "^12.0.11",
-    "@semantic-release/npm": "^13.1.5",
-    "@semantic-release/release-notes-generator": "^14.1.0",
+    "@semantic-release/commit-analyzer": "^14.0.0",
+    "@semantic-release/exec": "^8.0.0",
+    "@semantic-release/github": "^13.0.0",
+    "@semantic-release/npm": "^14.0.0",
+    "@semantic-release/release-notes-generator": "^15.0.1",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
@@ -198,7 +198,7 @@
     "husky": ">=9.1.7",
     "jsdom-testing-mocks": "^1.16.0",
     "prettier": "^3.8.3",
-    "semantic-release": "^25.0.3",
+    "semantic-release": "^26.0.2",
     "tsup": "^9.0.0",
     "tsx": "^4.21.0",
     "typescript": "^6.0.3",
@@ -217,7 +217,7 @@
     "@loaders.gl/3d-tiles": "4.5.5"
   },
   "engines": {
-    "node": ">=24.10.0"
+    "node": ">=26"
   },
   "keywords": [
     "digital-pathology",

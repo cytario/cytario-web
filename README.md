@@ -5,7 +5,7 @@
 ![Test Coverage Badge](badge.svg)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![GitHub release](https://img.shields.io/github/v/release/cytario/cytario-web)](https://github.com/cytario/cytario-web/releases)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D24.10-green.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D26-green.svg)](https://nodejs.org/)
 [![GitHub Stars](https://img.shields.io/github/stars/cytario/cytario-web?style=social)](https://github.com/cytario/cytario-web)
 
 A web-based viewer and data platform for **digital pathology and spatial biology**. Cytario Web lets you explore, visualize, and annotate whole-slide imaging data (WSI) and other large-scale scientific datasets (OME-TIFF, OME-Zarr, GeoTIFF, Parquet) stored in S3-compatible object storage — from raw slide browse to quantitative analysis results.
@@ -147,7 +147,7 @@ the consumer never needs to know the on-disk layout.
 
 ```dockerfile
 # syntax=docker/dockerfile:1.7
-FROM node:24-slim AS build
+FROM node:26-slim AS build
 WORKDIR /app
 COPY .npmrc package.json package-lock.json ./
 # BuildKit secret: GH_TOKEN is exposed as an env var only for this
@@ -159,7 +159,7 @@ RUN --mount=type=secret,id=gh_token,env=GH_TOKEN \
 ENV CYTARIO_PLUGINS=@your-org/my-plugin
 RUN npx cytario-web build
 
-FROM node:24-slim
+FROM node:26-slim
 WORKDIR /app
 COPY --from=build /app .
 ENV NODE_ENV=production
@@ -425,7 +425,7 @@ npm run build    # Outputs build/server and build/client
 npm start        # Production server
 ```
 
-For containerized deployments, see the `Dockerfile`. The image is built on distroless (`gcr.io/distroless/nodejs24-debian12`); database migrations run automatically on startup via `docker-entrypoint.mjs`.
+For containerized deployments, see the `Dockerfile`. The image is built on distroless (`gcr.io/distroless/nodejs26-debian13`); database migrations run automatically on startup via `docker-entrypoint.mjs`.
 
 ## Acknowledgements
 
