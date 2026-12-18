@@ -4,7 +4,7 @@ import { SignatureV4 } from "@smithy/signature-v4";
 
 import { ExpiredCredentialsError, requestCredentialsRefresh } from "~/utils/credentialsRefresh";
 import { sanitizeHeaders } from "~/utils/sanitizeHeaders";
-import { isSettingsSidecarPath } from "~/utils/sidecarKey";
+import { isAnnotationsSidecarPath, isSettingsSidecarPath } from "~/utils/sidecarKey";
 
 export type SignedFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -132,6 +132,10 @@ const OTHER_DATA_CACHE_CONTROL = "private, max-age=3600";
 // stale bytes until the hour ceiling lapses.
 const SETTINGS_CACHE_CONTROL = "private, no-cache";
 
+// Annotation sidecars are read fresh on every viewer load so a peer's latest
+// regions are always seen; caching them would hide a collaborator's write.
+const ANNOTATIONS_CACHE_CONTROL = "private, no-cache";
+
 // Matches TIFF/OME-TIFF reads and OME-Zarr chunk filenames (digits-only).
 function isImageDataPath(pathname: string): boolean {
   return /\.tiff?$/i.test(pathname) || /\/\d+(?:\.\d+)*$/.test(pathname);
@@ -210,9 +214,11 @@ export function createSignedFetch(
 
     const cacheControl = isSettingsSidecarPath(parsed.pathname)
       ? SETTINGS_CACHE_CONTROL
-      : isImageDataPath(parsed.pathname)
-        ? IMAGE_DATA_CACHE_CONTROL
-        : OTHER_DATA_CACHE_CONTROL;
+      : isAnnotationsSidecarPath(parsed.pathname)
+        ? ANNOTATIONS_CACHE_CONTROL
+        : isImageDataPath(parsed.pathname)
+          ? IMAGE_DATA_CACHE_CONTROL
+          : OTHER_DATA_CACHE_CONTROL;
 
     // Signed headers merge LAST so a bypass of `sanitizeHeaders` cannot
     // override the signature.

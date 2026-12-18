@@ -6,6 +6,7 @@ import { deleteAnnotations } from "~/utils/db/deleteAnnotations";
 import type { AnnotationFeature } from "~/utils/db/getAnnotationsWasm";
 import { readAllAnnotations } from "~/utils/db/getAnnotationsWasm";
 import { writeAnnotations } from "~/utils/db/writeAnnotationsWasm";
+import type { SignedFetch } from "~/utils/signedFetch";
 
 type ViewerStoreApi = ReturnType<typeof createViewerStore>;
 
@@ -22,6 +23,7 @@ const LOAD_RETRY_DELAY_MS = 1500;
 /** `showToast` is injected by the React layer (useToast) — stores live outside the tree. */
 export function attachAnnotationSync(
   store: ViewerStoreApi,
+  signedFetch: SignedFetch,
   showToast?: (toast: Omit<ToastData, "id">) => void,
 ): void {
   interface PersistedSet {
@@ -42,7 +44,7 @@ export function attachAnnotationSync(
     });
 
   const load = (attempt: number): Promise<void> =>
-    readAllAnnotations(store.getState().id)
+    readAllAnnotations(store.getState().id, signedFetch)
       .then((sets) => {
         const baseline: Record<string, PersistedSet> = {};
         for (const s of sets) baseline[s.id] = { features: s.features, name: s.name };
