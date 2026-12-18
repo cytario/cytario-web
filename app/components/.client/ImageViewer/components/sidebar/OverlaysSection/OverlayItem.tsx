@@ -15,7 +15,6 @@ import { NodeLink } from "~/components/DirectoryView/NodeLink/NodeLink";
 import { LoaderView } from "~/components/Loader/LoaderView";
 import { select as connectionsSelect } from "~/utils/connectionsStore/selectors";
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
-import { getMarkerInfoWasm, getOverlayCellCount } from "~/utils/db/getMarkerInfoWasm";
 import { MARKER_POSITIVE_PREFIX } from "~/utils/db/overlayConfig";
 import { parseResourceId } from "~/utils/resourceId";
 
@@ -79,6 +78,7 @@ export const OverlayItem = ({ resourceId, overlay }: OverlayItemProps) => {
     const fetchMarkers = async () => {
       setIsLoading(true);
       try {
+        const { getMarkerInfoWasm } = await import("~/utils/db/getMarkerInfoWasm");
         const markerInfo = await getMarkerInfoWasm(resourceId, overlay.config);
         if (markerInfo && Object.keys(markerInfo).length > 0) {
           const overlaysStates = viewerStore ? select.overlaysStates(viewerStore.getState()) : {};
@@ -121,7 +121,8 @@ export const OverlayItem = ({ resourceId, overlay }: OverlayItemProps) => {
   useEffect(() => {
     if (!connectionConfig) return;
     let cancelled = false;
-    getOverlayCellCount(resourceId)
+    void import("~/utils/db/getMarkerInfoWasm")
+      .then(({ getOverlayCellCount }) => getOverlayCellCount(resourceId))
       .then((n) => !cancelled && setCellCount(n))
       .catch(() => {});
     return () => {

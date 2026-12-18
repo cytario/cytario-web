@@ -6,12 +6,8 @@ import { ViewerStoreContext, useViewerStore } from "../../../state/store/core/Vi
 import { applyOverlayReconfiguration } from "../../../state/store/overlays/overlays.store";
 import { select } from "../../../state/store/selectors";
 import { type OverlayConfig, type OverlayEntry } from "../../../state/store/types";
-import {
-  type ParquetColumn,
-  getParquetTopLevelSchema,
-} from "~/components/DataGrid/getParquetSchema";
+import type { ParquetColumn } from "~/components/DataGrid/getParquetSchema";
 import { RouteModal } from "~/components/RouteModal";
-import { getMarkerInfoWasm } from "~/utils/db/getMarkerInfoWasm";
 import {
   OVERLAY_CLASS_BIT_LIMIT,
   type OverlayClassConfig,
@@ -106,7 +102,8 @@ export function OverlayConfigModal({
 
   useEffect(() => {
     let cancelled = false;
-    getParquetTopLevelSchema(resourceId)
+    void import("~/components/DataGrid/getParquetSchema")
+      .then(({ getParquetTopLevelSchema }) => getParquetTopLevelSchema(resourceId))
       .then((cols) => !cancelled && setSchema(cols))
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -200,6 +197,7 @@ export function OverlayConfigModal({
       return;
     }
     try {
+      const { getMarkerInfoWasm } = await import("~/utils/db/getMarkerInfoWasm");
       const markerInfo = await getMarkerInfoWasm(resourceId, nextConfig);
       const overlaysStates = viewerStore ? select.overlaysStates(viewerStore.getState()) : {};
       const markers = getOverlayState(

@@ -9,8 +9,6 @@ import { type TreeNode } from "~/components/DirectoryView/buildDirectoryTree";
 import { SearchInput } from "~/components/SearchInput";
 import { firstSelectableConnectionId, select } from "~/utils/connectionsStore/selectors";
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
-import { convertCsvToParquet } from "~/utils/db/convertCsvToParquet";
-import { getOverlaySchema } from "~/utils/db/getOverlaySchema";
 import { getFileTypeEntry } from "~/utils/fileType";
 import { parseResourceId } from "~/utils/resourceId";
 
@@ -75,12 +73,14 @@ export function AddOverlay({
             finish();
             return;
           }
-          void convertCsvToParquet(node.id).catch((error: unknown) => {
-            toast({
-              variant: "error",
-              message: `Conversion of ${node.name} failed: ${error instanceof Error ? error.message : "unknown error"}`,
+          void import("~/utils/db/convertCsvToParquet")
+            .then(({ convertCsvToParquet }) => convertCsvToParquet(node.id))
+            .catch((error: unknown) => {
+              toast({
+                variant: "error",
+                message: `Conversion of ${node.name} failed: ${error instanceof Error ? error.message : "unknown error"}`,
+              });
             });
-          });
           toast({ variant: "success", message: `Started conversion: ${node.name}` });
           finish();
           return;
@@ -88,7 +88,8 @@ export function AddOverlay({
         // Introspect the parquet so the overlay carries its column mapping from
         // the start; a null config still adds the overlay entry and surfaces one
         // actionable error (the item row's Configure action opens the editor).
-        void getOverlaySchema(node.id)
+        void import("~/utils/db/getOverlaySchema")
+          .then(({ getOverlaySchema }) => getOverlaySchema(node.id))
           .then(({ config }) => {
             onOverlayAdd?.({ [node.id]: { markers: {}, config } });
             if (config) {
