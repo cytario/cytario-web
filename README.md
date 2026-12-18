@@ -425,7 +425,7 @@ npm run build    # Outputs build/server and build/client
 npm start        # Production server
 ```
 
-For containerized deployments, see the `Dockerfile`. The image is built on distroless (`gcr.io/distroless/nodejs26-debian12`); database migrations run automatically on startup via `docker-entrypoint.mjs`.
+For containerized deployments, see the `Dockerfile`. The image is built on distroless (`gcr.io/distroless/nodejs26-debian13`); database migrations run automatically on startup via `docker-entrypoint.mjs`.
 
 ## Acknowledgements
 
