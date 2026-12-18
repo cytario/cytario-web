@@ -45,4 +45,10 @@ describe("getGeomQuery", () => {
     const sql = getGeomQuery(s3Uri, tileIndex);
     expect(sql).toContain("read_parquet('s3://test-bucket/data/results.parquet')");
   });
+
+  test("queries the given rectangle instead of the tile's own box", () => {
+    const sql = getGeomQuery(s3Uri, { z: -4, x: 0, y: 0 }, [], null, [-8590, -3917, 43241, 50532]);
+    expect(sql).toContain("x BETWEEN -8590 AND 43241");
+    expect(sql).toContain("y BETWEEN -3917 AND 50532");
+  });
 });

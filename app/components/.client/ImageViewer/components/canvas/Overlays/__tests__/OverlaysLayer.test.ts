@@ -5,6 +5,7 @@ import type { CellMarker, OverlayConfig } from "../../../../state/store/types";
 import { AdditiveScatterplotLayer } from "../AdditiveScatterplotLayer";
 import { createMarkerProps } from "../markerUniforms";
 import { OverlaysLayer } from "../OverlaysLayer";
+import { SingleFrameTileset } from "../SingleFrameTileset";
 import { OVERLAY_POLYGON_TILE_LIMIT } from "~/utils/db/getGeomQuery";
 
 // deck.gl's TileLayer constructor pulls in the whole runtime (luma.gl, gl
@@ -18,6 +19,7 @@ vi.mock("@deck.gl/geo-layers", () => ({
       this.props = props;
     }
   },
+  _Tileset2D: class {},
 }));
 
 vi.mock("@deck.gl/layers", () => ({
@@ -144,6 +146,98 @@ describe("OverlaysLayer", () => {
     const getTileDataAfter = (after.props.updateTriggers as { getTileData: unknown[] }).getTileData;
 
     expect(getTileDataBefore).toEqual(getTileDataAfter);
+  });
+
+  test("a live panel keeps the viewport tile grid, a static frame queries once", () => {
+    expect(buildLayer({ frameQuery: false }).props.TilesetClass).toBeUndefined();
+    expect(buildLayer({ frameQuery: true }).props.TilesetClass).toBe(SingleFrameTileset);
+  });
+
+  test("the frame query is keyed on the frame rectangle, not the tile index", async () => {
+    vi.resetModules();
+    const calls: unknown[] = [];
+    vi.doMock("~/utils/db/getTileDataWasm", () => ({
+      getTileDataWasm: (...args: unknown[]) => {
+        calls.push(args);
+        return Promise.resolve(null);
+      },
+    }));
+    vi.doMock("../../../../utils/sharedTileCache", () => ({
+      OVERLAY_CACHE_NS: {},
+      getCachedTile: (_ns: object, _key: string, fetcher: () => Promise<unknown>) => fetcher(),
+    }));
+    const { OverlaysLayer: LayerWithMocks } = await import("../OverlaysLayer");
+    const fileMarkers = makeFileMarkers();
+    const layer = LayerWithMocks({
+      resourceId: "res-1",
+      overlayConfig: null,
+      fileMarkers,
+      enabledMarkers: ["marker_positive_CD3"],
+      markerProps: createMarkerProps(fileMarkers, 0.8),
+      imageWidth: 1024,
+      imageHeight: 1024,
+      minZoom: 0,
+      maxZoom: 8,
+      strokeOpacity: 1,
+      loadTile: vi.fn(),
+      finishTile: vi.fn(),
+      showToast,
+      frameQuery: true,
+    }) as unknown as { props: { getTileData: (t: unknown) => Promise<unknown> } };
+
+    await layer.props.getTileData({
+      id: "frame",
+      index: { z: -4, x: 0, y: 0 },
+      bbox: { left: 0, top: 0, right: 3000, bottom: 2000 },
+    });
+
+    expect(calls).toEqual([
+      ["res-1", { z: -4, x: 0, y: 0 }, ["marker_positive_CD3"], null, [0, 0, 3000, 2000]],
+    ]);
+    vi.doUnmock("~/utils/db/getTileDataWasm");
+    vi.doUnmock("../../../../utils/sharedTileCache");
+  });
+
+  test("a live tile query asks for its own tile box, not the frame", async () => {
+    vi.resetModules();
+    const calls: unknown[] = [];
+    vi.doMock("~/utils/db/getTileDataWasm", () => ({
+      getTileDataWasm: (...args: unknown[]) => {
+        calls.push(args);
+        return Promise.resolve(null);
+      },
+    }));
+    vi.doMock("../../../../utils/sharedTileCache", () => ({
+      OVERLAY_CACHE_NS: {},
+      getCachedTile: (_ns: object, _key: string, fetcher: () => Promise<unknown>) => fetcher(),
+    }));
+    const { OverlaysLayer: LayerWithMocks } = await import("../OverlaysLayer");
+    const fileMarkers = makeFileMarkers();
+    const layer = LayerWithMocks({
+      resourceId: "res-1",
+      overlayConfig: null,
+      fileMarkers,
+      enabledMarkers: ["marker_positive_CD3"],
+      markerProps: createMarkerProps(fileMarkers, 0.8),
+      imageWidth: 1024,
+      imageHeight: 1024,
+      minZoom: 0,
+      maxZoom: 8,
+      strokeOpacity: 1,
+      loadTile: vi.fn(),
+      finishTile: vi.fn(),
+      showToast,
+    }) as unknown as { props: { getTileData: (t: unknown) => Promise<unknown> } };
+
+    await layer.props.getTileData({
+      id: "tile-1",
+      index: { z: 0, x: 0, y: 0 },
+      bbox: { left: 0, top: 0, right: 512, bottom: 512 },
+    });
+
+    expect(calls).toEqual([["res-1", { z: 0, x: 0, y: 0 }, ["marker_positive_CD3"], null, null]]);
+    vi.doUnmock("~/utils/db/getTileDataWasm");
+    vi.doUnmock("../../../../utils/sharedTileCache");
   });
 
   test("tiles without a geom column render a point sub-layer instead of throwing", () => {

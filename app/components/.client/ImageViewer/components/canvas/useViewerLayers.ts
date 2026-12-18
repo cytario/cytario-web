@@ -34,13 +34,14 @@ export const useViewerLayers = (
   excludeAnnotationId: string | null = null,
   tileObserver?: TileReadinessObserver,
   tileRequestDebounceMs?: number,
+  frameQuery = false,
 ): ViewerLayersResult => {
   const { layers: channelLayers } = useChannelsLayer(
     imagePanelId,
     tileObserver,
     tileRequestDebounceMs,
   );
-  const { layers: overlayLayers } = useOverlaysLayers(imagePanelId);
+  const { layers: overlayLayers } = useOverlaysLayers(imagePanelId, frameQuery);
   const { layers: annotationLayers } = useAnnotationsLayer(
     imagePanelId,
     interactive,
