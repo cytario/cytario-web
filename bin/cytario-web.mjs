@@ -76,7 +76,7 @@ async function runReactRouterPipeline(subcommand, forwardedArgs) {
 }
 
 function runStart(forwardedArgs) {
-  // Node 24 won't type-strip under `node_modules/`, so we spawn the
+  // Node won't type-strip files under `node_modules/`, so we spawn the
   // precompiled `server.js` (emitted by `npm run build:server`).
   const serverEntry = resolve(PACKAGE_ROOT, "server.js");
   if (!existsSync(serverEntry)) {

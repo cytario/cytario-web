@@ -8,7 +8,7 @@
 #
 # -- deps stage: install npm dependencies -------
 #
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS deps
+FROM node:26-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e AS deps
 ENV HUSKY=0
 
 WORKDIR /app
@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 #
 # -- build stage: compile the app ---------------
 #
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
+FROM node:26-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e AS build
 ENV HUSKY=0
 
 WORKDIR /app
@@ -33,7 +33,7 @@ COPY . .
 # `react-router build`. CYTARIO_PLUGINS is unset in this repo, so the
 # codegen emits the empty canonical `app/plugins.generated.ts`.
 RUN node bin/cytario-web.mjs build
-# Emit `server.js` for the runtime stage — Node 24 won't type-strip
+# Emit `server.js` for the runtime stage — Node 26 won't type-strip
 # under `node_modules/`.
 RUN npm run build:server
 
@@ -43,7 +43,7 @@ RUN npm run build:server
 # Prisma schema engine binary for migrate deploy) is installed here and
 # copied in.
 #
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS prod-deps
+FROM node:26-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e AS prod-deps
 ENV HUSKY=0
 
 WORKDIR /app
@@ -57,12 +57,12 @@ RUN --mount=type=cache,target=/root/.npm \
 
 #
 # -- runtime stage: distroless production image ----
-# Ships Node 24.24.0 (the debian12 variant is stranded on 24.14.0);
-# its libssl3 covers the Prisma engine, no apt layer required.
+# Ships Node 26.15.1; its libssl3 covers the Prisma engine, no apt layer
+# required.
 # Runs as the nonroot user (UID 65532) — the server writes nothing to
 # the filesystem at runtime (sessions in Redis, data in Postgres).
 #
-FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:1999add58ac3e8267655ac284abb7a518edd4bc39c2d41fa77beb50844421661
 
 WORKDIR /app
 COPY package.json package-lock.json prisma.config.ts ./
