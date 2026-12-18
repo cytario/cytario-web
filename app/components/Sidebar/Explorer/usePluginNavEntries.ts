@@ -10,6 +10,7 @@ import type {
 import { sidebarNavRegistry } from "~/components/sidebarNavRegistry";
 import { useOrgNavigate } from "~/hooks/useOrgPath";
 import type { loader as protectedLayoutLoader } from "~/routes/layouts/protected.layout";
+import { whenIdle } from "~/utils/whenIdle";
 
 /**
  * Resolves plugin-contributed sidebar-navigation entries, applying each
@@ -30,6 +31,10 @@ export function usePluginNavEntries(): VisiblePluginNavEntry[] {
   );
   const identity = layoutData?.identity as Identity | undefined;
   const navigate = useOrgNavigate();
+  // The layout's clientLoader hands back a fresh identity object on every
+  // revalidation even when nothing changed; key the gate on its content so a
+  // plain navigation does not re-run `isHidden` (and re-fetch its status).
+  const identityKey = identity ? JSON.stringify(identity) : "";
 
   const [visible, setVisible] = useState<VisiblePluginNavEntry[]>([]);
 
@@ -45,45 +50,53 @@ export function usePluginNavEntries(): VisiblePluginNavEntry[] {
     }
 
     let cancelled = false;
-    void Promise.all(
-      records.map(async ({ entry }) => {
-        const activationContext: SidebarNavActivationContext = {
-          identity,
-          target: "nav",
-          navigate: navigate as NavNavigate,
-        };
-        if (!entry.isHidden) return { entry, activationContext };
-        try {
-          const hidden = await entry.isHidden(activationContext);
-          return typeof hidden === "boolean" && hidden === false
-            ? { entry, activationContext }
-            : null;
-        } catch (err) {
-          // Fail-hidden: a rejected or throwing isHidden hides
-          // the entry rather than surfacing a broken nav item that could lock
-          // the user out of the sidebar.
-          console.error(
-            `[sidebarNavRegistry] plugin entry "${entry.id}" isHidden rejected; hiding`,
-            err,
-          );
-          return null;
-        }
-      }),
-    )
-      .then((results) => {
-        if (cancelled) return;
-        setVisible(results.filter((r): r is VisiblePluginNavEntry => r !== null));
-      })
-      .catch((err) => {
-        // Defensive — Promise.all rejects only on a throw outside the map body.
-        console.error("[sidebarNavRegistry] visibility resolution failed", err);
-        if (!cancelled) setVisible([]);
-      });
+    // The gate is a plugin round-trip; resolve it once the browser is idle so it
+    // never competes with the route's own data on first paint.
+    const cancelIdle = whenIdle(() => {
+      void Promise.all(
+        records.map(async ({ entry }) => {
+          const activationContext: SidebarNavActivationContext = {
+            identity,
+            target: "nav",
+            navigate: navigate as NavNavigate,
+          };
+          if (!entry.isHidden) return { entry, activationContext };
+          try {
+            const hidden = await entry.isHidden(activationContext);
+            return typeof hidden === "boolean" && hidden === false
+              ? { entry, activationContext }
+              : null;
+          } catch (err) {
+            // Fail-hidden: a rejected or throwing isHidden hides
+            // the entry rather than surfacing a broken nav item that could lock
+            // the user out of the sidebar.
+            console.error(
+              `[sidebarNavRegistry] plugin entry "${entry.id}" isHidden rejected; hiding`,
+              err,
+            );
+            return null;
+          }
+        }),
+      )
+        .then((results) => {
+          if (cancelled) return;
+          setVisible(results.filter((r): r is VisiblePluginNavEntry => r !== null));
+        })
+        .catch((err) => {
+          // Defensive — Promise.all rejects only on a throw outside the map body.
+          console.error("[sidebarNavRegistry] visibility resolution failed", err);
+          if (!cancelled) setVisible([]);
+        });
+    });
 
     return () => {
       cancelled = true;
+      cancelIdle();
     };
-  }, [identity, navigate]);
+    // `identityKey` is the content signature of `identity`: keying on it keeps
+    // a revalidated-but-identical identity from re-running the gate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identityKey, navigate]);
 
   return visible;
 }
