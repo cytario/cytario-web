@@ -8,7 +8,7 @@
 #
 # -- deps stage: install npm dependencies -------
 #
-FROM node:26-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e AS deps
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS deps
 ENV HUSKY=0
 
 WORKDIR /app
@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 #
 # -- build stage: compile the app ---------------
 #
-FROM node:26-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e AS build
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS build
 ENV HUSKY=0
 
 WORKDIR /app
@@ -43,7 +43,7 @@ RUN npm run build:server
 # Prisma schema engine binary for migrate deploy) is installed here and
 # copied in.
 #
-FROM node:26-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e AS prod-deps
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS prod-deps
 ENV HUSKY=0
 
 WORKDIR /app
