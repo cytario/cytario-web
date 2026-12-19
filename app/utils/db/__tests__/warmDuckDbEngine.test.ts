@@ -31,6 +31,8 @@ describe("warmDuckDbEngine", () => {
   let created: number;
   let failNextBoot: boolean;
   let query: ReturnType<typeof vi.fn>;
+  let closes: ReturnType<typeof vi.fn>[];
+  let terminations: ReturnType<typeof vi.fn>[];
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -40,6 +42,8 @@ describe("warmDuckDbEngine", () => {
     created = 0;
     failNextBoot = false;
     query = vi.fn().mockResolvedValue({});
+    closes = [];
+    terminations = [];
 
     vi.mocked(getLocalDuckDbBundles).mockReturnValue({} as never);
     vi.mocked(selectBundle).mockResolvedValue({
@@ -57,8 +61,12 @@ describe("warmDuckDbEngine", () => {
         }
       });
       this.open = vi.fn().mockResolvedValue(undefined);
-      this.connect = vi.fn().mockResolvedValue({ query, close: vi.fn() });
-      this.terminate = vi.fn();
+      const close = vi.fn();
+      const terminate = vi.fn();
+      closes.push(close);
+      terminations.push(terminate);
+      this.connect = vi.fn().mockResolvedValue({ query, close });
+      this.terminate = terminate;
     } as never);
   });
 
@@ -71,6 +79,43 @@ describe("warmDuckDbEngine", () => {
 
     // The warm already paid the boot; the caller must not boot a second engine.
     expect(created).toBe(1);
+  });
+
+  test("a warm nobody takes is torn down after its TTL", async () => {
+    vi.useFakeTimers();
+    try {
+      await warmDuckDbEngine();
+      expect(closes[0]).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(closes[0]).toHaveBeenCalledTimes(1);
+      expect(terminations[0]).toHaveBeenCalledTimes(1);
+
+      // The next SQL caller boots cold rather than resurrecting a dead worker.
+      await createDatabase("warm-expired", credentials, undefined);
+      releaseDatabase("warm-expired");
+      expect(created).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a warm taken before its TTL is not torn down", async () => {
+    vi.useFakeTimers();
+    try {
+      await warmDuckDbEngine();
+      await createDatabase("warm-taken", credentials, undefined);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      // The primer handed the engine over; the LRU now owns it, not the timer.
+      expect(closes[0]).not.toHaveBeenCalled();
+      expect(terminations[0]).not.toHaveBeenCalled();
+      releaseDatabase("warm-taken");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("does not boot when an engine is already live", async () => {

@@ -154,6 +154,15 @@ describe("AddOverlay parquet introspection", () => {
     });
   });
 
+  test("does not warm for the CSV conversion picker", async () => {
+    renderAddOverlay(undefined, "csv");
+
+    // The idle callback is scheduled, not immediate; give it a turn to fire.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(warmDuckDbEngine).not.toHaveBeenCalled();
+  });
+
   test("still adds the overlay and surfaces one actionable error when no mapping is viable", async () => {
     vi.mocked(getOverlaySchema).mockResolvedValue({ schema: [], config: null });
     const onOverlayAdd = vi.fn();

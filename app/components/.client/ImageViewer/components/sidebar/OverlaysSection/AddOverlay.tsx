@@ -47,20 +47,20 @@ export function AddOverlay({
   const [override, setOverride] = useState<string | null>(sourceConnection || null);
   const [searchTerm, setSearchTerm] = useState(sourceName);
 
-  // Opening the picker commits the user to an overlay or conversion, both of
-  // which need SQL: warm the engine and its geometry extension while they
-  // browse, so the chosen file does not pay the cold start.
-  useEffect(
-    () =>
-      whenIdle(() => {
-        void import("~/utils/db/createDatabase")
-          .then(({ warmDuckDbEngine }) => warmDuckDbEngine(true))
-          .catch((error: unknown) => {
-            console.warn("[overlays] SQL engine warm-up failed:", error);
-          });
-      }),
-    [],
-  );
+  // Opening the overlay picker commits the user to a parquet overlay, whose
+  // schema and marker reads need SQL: warm the engine and its geometry
+  // extension while they browse. The CSV conversion path boots its own
+  // dedicated instance and never takes a warmed one.
+  useEffect(() => {
+    if (extension !== "parquet") return;
+    return whenIdle(() => {
+      void import("~/utils/db/createDatabase")
+        .then(({ warmDuckDbEngine }) => warmDuckDbEngine(true))
+        .catch((error: unknown) => {
+          console.warn("[overlays] SQL engine warm-up failed:", error);
+        });
+    });
+  }, [extension]);
   // A locked connection cannot be browsed, so it is never the default pick.
   const selectedConnection =
     override ?? firstSelectableConnectionId(connectionIds, lockedConnectionIds) ?? "";

@@ -63,13 +63,46 @@ const bootEngine = async () => {
 
 type EngineBoot = ReturnType<typeof bootEngine>;
 
+/** How long a warmed engine waits for its first SQL caller before it is torn down. */
+const PRIMED_ENGINE_TTL_MS = 60_000;
+
 /** An engine warmed ahead of the first SQL caller; taken, never shared. */
 let primedEngine: EngineBoot | null = null;
+let primedEngineTimer: ReturnType<typeof setTimeout> | null = null;
+/** The boot the TTL tore down, so its own rejection is not reported as a failure. */
+let tornDown: EngineBoot | null = null;
+
+function clearPrimedTimer() {
+  if (primedEngineTimer !== null) {
+    clearTimeout(primedEngineTimer);
+    primedEngineTimer = null;
+  }
+}
+
+/** Release a warm nobody used, so an abandoned picker does not pin a worker. */
+function dropPrimedEngine(boot: EngineBoot) {
+  if (primedEngine !== boot) return;
+  primedEngine = null;
+  tornDown = boot;
+  clearPrimedTimer();
+  void boot
+    .then(async ({ connection, db }) => {
+      await connection.close();
+      await db.terminate();
+    })
+    .catch(() => {
+      // Best-effort, like LRU eviction; the worker dies with the tab regardless.
+    });
+}
 
 /**
  * Warm the SQL engine ahead of the first SQL caller so the first overlay read
- * does not pay the cold start. Skipped once an engine is live — there is
- * nothing cold left, and a second worker would only cost memory.
+ * does not pay the cold start. Skipped once any engine is live: a warm costs a
+ * dedicated worker and heap, and the point of skipping is to keep that memory
+ * bounded — the next resource's first read still pays its own worker boot.
+ *
+ * A warm that nobody takes within PRIMED_ENGINE_TTL_MS is torn down, so an
+ * abandoned picker cannot pin an instance for the session.
  *
  * `spatial` also installs the overlay geometry extension, which is a further
  * download and is only worth it once the user has committed to an overlay.
@@ -79,14 +112,26 @@ export const warmDuckDbEngine = async (spatial = false): Promise<void> => {
 
   if (!primedEngine) primedEngine = bootEngine();
   const boot = primedEngine;
+  clearPrimedTimer();
+  primedEngineTimer = setTimeout(() => dropPrimedEngine(boot), PRIMED_ENGINE_TTL_MS);
+
   try {
     const { connection } = await boot;
     if (spatial) await ensureSpatialLoaded(connection);
   } catch (error) {
     // A failed warm must not poison the next caller: drop it and let the SQL
     // open boot fresh.
-    if (primedEngine === boot) primedEngine = null;
-    console.warn("[createDatabase] DuckDB warm-up failed; the next SQL open boots fresh", error);
+    if (primedEngine === boot) {
+      primedEngine = null;
+      clearPrimedTimer();
+    }
+    // A TTL teardown closes the connection under a still-pending extension
+    // install: that rejection is the teardown, not a failed warm.
+    if (tornDown === boot) {
+      tornDown = null;
+    } else {
+      console.warn("[createDatabase] DuckDB warm-up failed; the next SQL open boots fresh", error);
+    }
   }
 };
 
@@ -94,6 +139,7 @@ export const warmDuckDbEngine = async (spatial = false): Promise<void> => {
 function takePrimedEngine(): EngineBoot | null {
   const primed = primedEngine;
   primedEngine = null;
+  clearPrimedTimer();
   return primed;
 }
 
@@ -282,6 +328,8 @@ export const __resetDuckDbHandlesForTests = () => {
   evictedHandles.clear();
   pendingApplications.clear();
   primedEngine = null;
+  tornDown = null;
+  clearPrimedTimer();
 };
 
 export { applyS3Credentials } from "./csvCredentials";
