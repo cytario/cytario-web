@@ -48,6 +48,9 @@ vi.mock("~/utils/db/convertCsvToParquet", () => ({
   convertCsvToParquet: vi.fn(),
 }));
 
+const warmDuckDbEngine = vi.fn(async () => {});
+vi.mock("~/utils/db/createDatabase", () => ({ warmDuckDbEngine }));
+
 vi.mock("~/components/ConnectionTree/ConnectionSwitcherChip", () => ({
   ConnectionSwitcherChip: () => <div />,
 }));
@@ -141,6 +144,14 @@ describe("AddOverlay parquet introspection", () => {
         message: expect.stringContaining("cells.parquet"),
       }),
     );
+  });
+
+  test("warms the SQL engine with its geometry extension when the picker opens", async () => {
+    renderAddOverlay();
+
+    await vi.waitFor(() => {
+      expect(warmDuckDbEngine).toHaveBeenCalledWith(true);
+    });
   });
 
   test("still adds the overlay and surfaces one actionable error when no mapping is viable", async () => {

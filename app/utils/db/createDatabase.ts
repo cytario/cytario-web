@@ -3,6 +3,7 @@ import { selectBundle, createWorker, AsyncDuckDB, ConsoleLogger } from "@duckdb/
 
 import { applyS3Credentials } from "./csvCredentials";
 import { getLocalDuckDbBundles } from "./duckdbBundles";
+import { ensureSpatialLoaded } from "./ensureSpatialLoaded";
 import { escapeSqlString } from "./escapeSqlString";
 import { shouldUseSSL, getEndpointHostname } from "../s3Provider";
 
@@ -12,8 +13,12 @@ export interface DatabaseProvider {
   endpoint?: string | null;
 }
 
-/** Initialize a DuckDB WASM connection with S3 support. */
-const createDatabaseInternal = async (resourceId: string, provider?: DatabaseProvider | null) => {
+/**
+ * The resource-independent half of the boot: wasm compile, worker spawn,
+ * connection and extension setup. Split out so it can be warmed while the
+ * browser is idle and handed to the first caller that needs SQL.
+ */
+const bootEngine = async () => {
   console.info("[getTileDataWasm] Initializing DuckDB WASM with S3 support...");
 
   const bundle = await selectBundle(getLocalDuckDbBundles());
@@ -52,6 +57,51 @@ const createDatabaseInternal = async (resourceId: string, provider?: DatabasePro
   // outright; disabling it leaves the geometry column as the raw WKB blob
   // the spatial SQL reads directly.
   await connection.query("SET enable_geoparquet_conversion = false;");
+
+  return { connection, db };
+};
+
+type EngineBoot = ReturnType<typeof bootEngine>;
+
+/** An engine warmed ahead of the first SQL caller; taken, never shared. */
+let primedEngine: EngineBoot | null = null;
+
+/**
+ * Warm the SQL engine ahead of the first SQL caller so the first overlay read
+ * does not pay the cold start. Skipped once an engine is live — there is
+ * nothing cold left, and a second worker would only cost memory.
+ *
+ * `spatial` also installs the overlay geometry extension, which is a further
+ * download and is only worth it once the user has committed to an overlay.
+ */
+export const warmDuckDbEngine = async (spatial = false): Promise<void> => {
+  if (openHandles.size > 0) return;
+
+  if (!primedEngine) primedEngine = bootEngine();
+  const boot = primedEngine;
+  try {
+    const { connection } = await boot;
+    if (spatial) await ensureSpatialLoaded(connection);
+  } catch (error) {
+    // A failed warm must not poison the next caller: drop it and let the SQL
+    // open boot fresh.
+    if (primedEngine === boot) primedEngine = null;
+    console.warn("[createDatabase] DuckDB warm-up failed; the next SQL open boots fresh", error);
+  }
+};
+
+/** Hand a warmed engine to the caller that needs it, so nothing boots twice. */
+function takePrimedEngine(): EngineBoot | null {
+  const primed = primedEngine;
+  primedEngine = null;
+  return primed;
+}
+
+/** Initialize a DuckDB WASM connection with S3 support. */
+const createDatabaseInternal = async (resourceId: string, provider?: DatabaseProvider | null) => {
+  const primed = takePrimedEngine();
+  // A failed warm falls back to a fresh boot so it can never break a real open.
+  const { connection, db } = await (primed ? primed.catch(() => bootEngine()) : bootEngine());
 
   // Always path-style: dotted bucket names break the vhost wildcard cert.
   const endpoint = provider?.endpoint;
@@ -231,6 +281,7 @@ export const __resetDuckDbHandlesForTests = () => {
   openHandles.clear();
   evictedHandles.clear();
   pendingApplications.clear();
+  primedEngine = null;
 };
 
 export { applyS3Credentials } from "./csvCredentials";
