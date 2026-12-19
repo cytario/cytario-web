@@ -1,5 +1,5 @@
 import { Badge, Button, EmptyState, useToast } from "@cytario/design";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useCanWrite } from "../../../utils/useCanAnnotate";
 import { type OverlayEntry } from "~/components/.client/ImageViewer/state/store/types";
@@ -11,6 +11,7 @@ import { firstSelectableConnectionId, select } from "~/utils/connectionsStore/se
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
 import { getFileTypeEntry } from "~/utils/fileType";
 import { parseResourceId } from "~/utils/resourceId";
+import { whenIdle } from "~/utils/whenIdle";
 
 interface AddOverlayProps {
   callback?: () => void;
@@ -45,6 +46,21 @@ export function AddOverlay({
 
   const [override, setOverride] = useState<string | null>(sourceConnection || null);
   const [searchTerm, setSearchTerm] = useState(sourceName);
+
+  // Opening the picker commits the user to an overlay or conversion, both of
+  // which need SQL: warm the engine and its geometry extension while they
+  // browse, so the chosen file does not pay the cold start.
+  useEffect(
+    () =>
+      whenIdle(() => {
+        void import("~/utils/db/createDatabase")
+          .then(({ warmDuckDbEngine }) => warmDuckDbEngine(true))
+          .catch((error: unknown) => {
+            console.warn("[overlays] SQL engine warm-up failed:", error);
+          });
+      }),
+    [],
+  );
   // A locked connection cannot be browsed, so it is never the default pick.
   const selectedConnection =
     override ?? firstSelectableConnectionId(connectionIds, lockedConnectionIds) ?? "";
