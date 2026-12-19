@@ -1,4 +1,5 @@
 import {
+  companionDirectoryPrefix,
   companionDirectoryPrefixes,
   hasCompanionDirectory,
   hasZarrStoreRootMarker,
@@ -149,6 +150,20 @@ describe("companion directories (.mrxs)", () => {
     expect(companionDirectoryPrefixes(["OS-1.vsi"])).toEqual(new Set(["_OS-1_/"]));
     expect(companionDirectoryPrefixes(["vsi/OS-1.vsi"])).toEqual(new Set(["vsi/_OS-1_/"]));
     expect(companionDirectoryPrefixes(["OS-2.vsi", "OS-2/"])).toEqual(new Set(["_OS-2_/"]));
+  });
+
+  test("companionDirectoryPrefix resolves one path with the same naming rule", () => {
+    expect(companionDirectoryPrefix("OS-1.vsi")).toBe("_OS-1_/");
+    expect(companionDirectoryPrefix("dir/OS-1.vsi")).toBe("dir/_OS-1_/");
+    expect(companionDirectoryPrefix("slides/slide.mrxs")).toBe("slides/slide/");
+    expect(companionDirectoryPrefix("slide.mrxs")).toBe("slide/");
+  });
+
+  test("companionDirectoryPrefix returns null for non-companion paths", () => {
+    expect(companionDirectoryPrefix("sample.ome.tif")).toBeNull();
+    expect(companionDirectoryPrefix("data.zarr")).toBeNull();
+    expect(companionDirectoryPrefix("folder/")).toBeNull();
+    expect(companionDirectoryPrefix("noext")).toBeNull();
   });
 });
 

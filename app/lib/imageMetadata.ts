@@ -3,7 +3,14 @@ import {
   DuplicateRegistrationError,
   formatRegistry,
 } from "~/components/ImageViewer/state/formatRegistry";
-import { liveCredentials, resolveResourceId } from "~/utils/connectionsStore/selectors";
+import {
+  liveCredentials,
+  resolveResourceId,
+  type ResolvedResource,
+} from "~/utils/connectionsStore/selectors";
+import { companionDirectoryPrefix } from "~/utils/leafDirectory";
+import { DEFAULT_MAX_TOTAL } from "~/utils/listingLimits";
+import { listObjectsClient } from "~/utils/listObjects/listObjectsClient";
 import { createSignedFetch } from "~/utils/signedFetch";
 
 // The built-in OME-TIFF/OME-Zarr handlers otherwise register only when a
@@ -81,10 +88,40 @@ class ImageMetadataImpl implements ImageMetadata {
       const contentLength = response.headers.get("content-length");
       if (contentLength === null) return null;
       const size = Number(contentLength);
-      return Number.isFinite(size) && size >= 0 ? size : null;
+      if (!Number.isFinite(size) || size < 0) return null;
+      const companionBytes = await companionSize(resolved, path);
+      return size + (companionBytes ?? 0);
     } catch {
       return null;
     }
+  }
+}
+
+/**
+ * Total bytes under a companion-layout file's sibling directory, or `null` when
+ * the directory cannot be listed. A companion's payload lives there, so a
+ * header-only size understates the run's scratch floor; on failure the caller
+ * degrades to the header size alone.
+ */
+async function companionSize(resolved: ResolvedResource, path: string): Promise<number | null> {
+  const companionPrefix = companionDirectoryPrefix(path);
+  if (!companionPrefix) return 0;
+  const connectionPrefix = resolved.connectionConfig.prefix?.replace(/\/+$/, "");
+  const keyPrefix = connectionPrefix ? `${connectionPrefix}/${companionPrefix}` : companionPrefix;
+  try {
+    const { contents } = await listObjectsClient(
+      {
+        id: resolved.connectionId,
+        bucketName: resolved.connectionConfig.bucketName,
+        region: resolved.region,
+        endpoint: resolved.endpoint,
+      },
+      resolved.credentials,
+      { prefix: keyPrefix, recursive: true, maxTotal: DEFAULT_MAX_TOTAL },
+    );
+    return contents.reduce((sum, object) => sum + (object.Size ?? 0), 0);
+  } catch {
+    return null;
   }
 }
 

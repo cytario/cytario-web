@@ -224,3 +224,28 @@ describe("buildBrokerSessionPolicy — literal-key contract", () => {
     expect(putStmt.Resource as string).toContain("upload test");
   });
 });
+
+describe("companion-directory input prefix", () => {
+  test("a trailing-slash companion input grants listing and reading of the whole directory", () => {
+    const header = { bucketName: "data-bucket", prefix: "cases/case1/dir/OS-1.vsi" };
+    const companion = { bucketName: "data-bucket", prefix: "cases/case1/dir/_OS-1_" };
+    const policy = JSON.parse(
+      buildBrokerSessionPolicy({ inputs: [header, companion], output: OUTPUT, region: REGION }),
+    );
+
+    const listStmt = policy.Statement.find((s: { Action: string }) => s.Action === "s3:ListBucket");
+    const prefixes = listStmt.Condition.StringLike["s3:prefix"] as string[];
+    expect(prefixes).toContain("cases/case1/dir/_OS-1_*");
+
+    const getStmt = policy.Statement.find((s: { Action: string }) => s.Action === "s3:GetObject");
+    expect(getStmt.Resource).toContain("arn:aws:s3:::data-bucket/cases/case1/dir/_OS-1_");
+    expect(getStmt.Resource).toContain("arn:aws:s3:::data-bucket/cases/case1/dir/_OS-1_/*");
+  });
+
+  test("a trailing-slash URI parses to the bare companion prefix (slashes stripped)", () => {
+    expect(parseS3Uri("s3://b/cases/case1/dir/_OS-1_/")).toEqual({
+      bucketName: "b",
+      prefix: "cases/case1/dir/_OS-1_",
+    });
+  });
+});

@@ -72,6 +72,7 @@ export type {
   ConnectionFetch,
   ObjectStore,
   StorageEntry,
+  StorageLayoutInfo,
   ProviderResourceEnvelope,
   ComputeRoleSession,
   ComputeRolePurpose,

@@ -37,6 +37,7 @@ describe("noop-plugin integration", () => {
           list: () => Promise.resolve([]),
           size: () => Promise.resolve(null),
         }),
+        storageLayout: () => Promise.resolve(null),
         assumeComputeRole: () =>
           Promise.resolve({
             signedFetch: () => Promise.resolve(new Response()),
@@ -106,6 +107,7 @@ describe("noop-plugin integration", () => {
           list: () => Promise.resolve([]),
           size: () => Promise.resolve(null),
         }),
+        storageLayout: () => Promise.resolve(null),
         assumeComputeRole: () =>
           Promise.resolve({
             signedFetch: () => Promise.resolve(new Response()),
