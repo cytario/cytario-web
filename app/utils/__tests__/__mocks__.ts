@@ -203,6 +203,7 @@ export const seedViewerConnection = (
           allowsSharing: false,
           accessLevel,
           isPublic: false,
+          browserUploadSupported: false,
         },
         status: "connected",
       },

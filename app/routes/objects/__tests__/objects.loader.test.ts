@@ -187,6 +187,7 @@ describe("objects loader (C-193)", () => {
           allowsSharing: false,
           accessLevel: "read-only",
           isPublic: false,
+          browserUploadSupported: false,
         },
       },
     );

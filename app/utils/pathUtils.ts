@@ -29,7 +29,7 @@ export class ConnectionPrefixError extends Error {
 }
 
 export interface ResolvedConnectionPrefix {
-  /** Normalized path relative to the connection root (no leading/trailing slash). */
+  /** Normalized path relative to the connection root (trailing slash kept for directories). */
   urlPath: string;
   /** Full S3 key path: `${connPrefix}/${urlPath}` with redundant slashes squashed. */
   pathName: string;
@@ -41,10 +41,10 @@ export interface ResolvedConnectionPrefix {
  * Compose the S3 listing prefix, asserting `rawUrlPath` stays under
  * `connPrefix` — defense in depth above STS / bucket policy.
  *
- * A trailing slash on `rawUrlPath` is preserved in `urlPath` — it is the
- * discriminator between a file (`slide.ome.tiff`) and a directory
- * (`slide.ome.tiff/`). `pathName` (the S3 key) never carries the slash;
- * `prefix` adds one via `getPrefix` for LIST requests.
+ * A trailing slash on `rawUrlPath` is preserved in both `urlPath` and
+ * `pathName` — it is the discriminator between a file (`slide.ome.tiff`)
+ * and a directory (`slide.ome.tiff/`); `prefix` keeps the slash too, so a
+ * LIST under a file path simply finds nothing.
  */
 export function resolveConnectionPrefix(
   connPrefix: string | null | undefined,

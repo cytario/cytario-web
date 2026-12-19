@@ -6,6 +6,7 @@ import { hasZarrStoreRootMarker } from "~/utils/leafDirectory";
 import { formatTruncationMessage } from "~/utils/listingLimits";
 import { loadConnectionLevel } from "~/utils/loadConnectionLevel";
 import { CorsLikelyError } from "~/utils/signedFetch";
+import { clearListingStale } from "~/utils/uploadManager/batchManager";
 
 /** Browser-side S3 listing via SigV4-signed fetch; server loader supplies auth + metadata only. */
 export const clientLoader = async ({
@@ -13,6 +14,10 @@ export const clientLoader = async ({
   serverLoader,
 }: ClientLoaderFunctionArgs): Promise<BucketRouteLoaderResponse> => {
   const serverData = await serverLoader<typeof loader>();
+
+  // This listing reload consumes the post-upload staleness marked by the
+  // upload manager, so a later revalidation is not forced to reload again.
+  clearListingStale();
 
   const resolved = { ...serverData, pendingClientLoad: false };
 

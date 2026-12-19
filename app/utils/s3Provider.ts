@@ -22,6 +22,12 @@ export interface S3ProviderConfig {
    * mapped per-org policy set is the entitlement, so the mint sends none.
    */
   sendsRoleArn: boolean;
+  /**
+   * Whether the provider serves the presigned-PUT multipart data plane the
+   * browser-direct upload flow needs (presigned `UploadPart` URLs the host
+   * mints per part). AWS S3 and RustFS both do.
+   */
+  supportsBrowserMultipartUpload: boolean;
 }
 
 const DEFAULT_REGION = "eu-central-1";
@@ -49,6 +55,7 @@ export function getS3ProviderConfig(
   const actualRegion = region ?? DEFAULT_REGION;
   const actualEndpoint = endpoint ?? DEFAULT_ENDPOINT;
   const isAwsS3 = providerType ? providerType === "aws" : isAwsS3Endpoint(endpoint);
+  const isKnownBrowserMultipartProvider = providerType === "aws" || providerType === "rustfs";
 
   return {
     isAwsS3,
@@ -57,6 +64,7 @@ export function getS3ProviderConfig(
     s3Endpoint: isAwsS3 ? `https://s3.${actualRegion}.amazonaws.com` : actualEndpoint,
     honorsInlineSessionPolicy: isAwsS3 || providerType === "rustfs",
     sendsRoleArn: providerType !== "rustfs",
+    supportsBrowserMultipartUpload: isKnownBrowserMultipartProvider,
   };
 }
 
