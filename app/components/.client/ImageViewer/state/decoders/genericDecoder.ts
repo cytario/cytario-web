@@ -31,9 +31,12 @@ const mainThreadFallback: DecodeFallback = {
 
 let workerPool: WorkerPool | null = null;
 /**
- * Starts the decode pool eagerly — the viewer's loader setup calls this
- * before the first tile request, so worker script loads (which a request
- * storm can abort) happen before, not during, the storm.
+ * Creates the decode pool: one worker up front, the rest started as tiles
+ * queue, up to DEFAULT_WORKER_POOL_SIZE. The viewer's loader setup calls this
+ * before the first tile request so the first worker's script load — the one a
+ * request storm can abort — happens before the storm; the later slots load a
+ * hashed asset the first one already cached. The ceiling and the queued-byte
+ * budget are unchanged, so peak memory is what it was with an eager pool.
  */
 export const ensureDecoderPool = (): WorkerPool => {
   workerPool ??= new WorkerPool(DecoderWorkerUrl, DEFAULT_WORKER_POOL_SIZE, mainThreadFallback);
