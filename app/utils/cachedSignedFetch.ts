@@ -105,6 +105,24 @@ const parsePlainRange = (init: RequestInit | undefined): { start: number; end: n
   return parseRange(value);
 };
 
+/** Identity of one prefetched range: the object plus the exact byte span. */
+const prefetchKey = (url: string, start: number, end: number): string =>
+  `${url}\u0000${start}-${end}`;
+
+/**
+ * How many prefetched ranges are retained at once. A prefetch that is never
+ * consumed (the viewer unmounts first, or the loader reads a different span)
+ * must not pin its bytes for the session.
+ */
+const MAX_PREFETCH_ENTRIES = 8;
+
+/** Bytes fetched ahead of the loader's own read, with the metadata to serve them. */
+interface PrefetchedRange {
+  data: ArrayBuffer;
+  etag: string;
+  size: number | null;
+}
+
 /**
  * One wrapper per (user, org), shared by every load of the page session —
  * the directory previews and the full viewer validate each object once,
@@ -154,6 +172,61 @@ export class CachedSignedFetchFactory {
     return (url, init) => this.throttledFetch(signedFetch, url, init);
   }
 
+  /**
+   * Ranges fetched ahead of their consumer, keyed by object+span. Each entry is
+   * the in-flight resolution, so a consumer that arrives while the prefetch is
+   * still running awaits the same request instead of issuing a second one.
+   * Insertion order is eviction order (a small bound, not an LRU).
+   */
+  private readonly prefetched = new Map<string, Promise<PrefetchedRange | null>>();
+
+  /**
+   * Fetch one range ahead of its consumer — the viewer chunk is still loading
+   * when the route already knows the object URL, so the TIFF header read does
+   * not have to wait for it. The request takes the normal cached path (ETag
+   * validation, then Cache Storage, then network), so a warm session serves the
+   * prefetch from storage; the bytes stay in memory for the first consumer of
+   * that exact range, which awaits the in-flight request rather than issuing a
+   * second one.
+   */
+  prefetchRange(signedFetch: SignedFetch, url: string, start: number, end: number): void {
+    const key = prefetchKey(url, start, end);
+    if (this.prefetched.has(key)) return;
+    const pending = this.readPrefetched(signedFetch, url, start, end).catch(() => null);
+    this.prefetched.set(key, pending);
+    while (this.prefetched.size > MAX_PREFETCH_ENTRIES) {
+      const oldest = this.prefetched.keys().next().value;
+      if (oldest === undefined) break;
+      this.prefetched.delete(oldest);
+    }
+  }
+
+  /**
+   * The normal cached read behind `prefetchRange` - same ETag validation and
+   * Cache Storage lookup, so a warm session serves the prefetch from storage
+   * instead of the network. Tagged so `fetch` does not consume its own entry.
+   */
+  private readPrefetched(
+    signedFetch: SignedFetch,
+    url: string,
+    start: number,
+    end: number,
+  ): Promise<PrefetchedRange | null> {
+    return this.throttledFetch(
+      signedFetch,
+      url,
+      { headers: { Range: `bytes=${start}-${end}` } },
+      true,
+    ).then(async (response) => {
+      if (!response.ok || response.status !== 206) return null;
+      const etag = response.headers.get("ETag");
+      const data = await response.arrayBuffer();
+      if (!etag || data.byteLength === 0) return null;
+      const contentRange = parseContentRange(response.headers.get("Content-Range") ?? "");
+      return { data, etag, size: contentRange?.size ?? null };
+    });
+  }
+
   private inFlight = 0;
   /** Waiters woken with a slot reserved but not yet started. */
   private reserved = 0;
@@ -171,6 +244,7 @@ export class CachedSignedFetchFactory {
     signedFetch: SignedFetch,
     url: string,
     init?: RequestInit,
+    isPrefetch = false,
   ): Promise<Response> {
     for (;;) {
       while (this.inFlight + this.reserved >= MAX_IN_FLIGHT_REQUESTS) {
@@ -206,7 +280,7 @@ export class CachedSignedFetchFactory {
       }
       this.inFlight += 1;
       try {
-        return await this.fetch(signedFetch, url, init);
+        return await this.fetch(signedFetch, url, init, isPrefetch);
       } finally {
         this.inFlight -= 1;
         this.pumpWaiting();
@@ -224,16 +298,46 @@ export class CachedSignedFetchFactory {
     }
   }
 
+  /**
+   * The prefetched bytes for a range, awaited if the prefetch is still in
+   * flight, and consumed so a second read goes to the cache.
+   */
+  private async takePrefetched(
+    url: string,
+    start: number,
+    end: number,
+  ): Promise<PrefetchedRange | null> {
+    const key = prefetchKey(url, start, end);
+    const pending = this.prefetched.get(key);
+    if (!pending) return null;
+    this.prefetched.delete(key);
+    return pending;
+  }
+
   private async fetch(
     signedFetch: SignedFetch,
     url: string,
     init?: RequestInit,
+    isPrefetch = false,
   ): Promise<Response> {
     const range = parsePlainRange(init);
     if (!range) return signedFetch(url, init);
     // A tile the caller cancelled while it waited in the cache layer must
     // never reach the network.
     if (init?.signal?.aborted) throw abortError();
+
+    if (!isPrefetch) {
+      const prefetched = await this.takePrefetched(url, range.start, range.end);
+      if (prefetched) {
+        return syntheticRangeResponse(
+          prefetched.etag,
+          range.start,
+          prefetched.data,
+          prefetched.size,
+        );
+      }
+      if (init?.signal?.aborted) throw abortError();
+    }
 
     const etag = await this.resolveEtag(signedFetch, url);
     if (init?.signal?.aborted) throw abortError();

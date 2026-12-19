@@ -20,7 +20,10 @@ import { DirectoryView } from "~/components/DirectoryView/DirectoryView";
 import { ViewModeToggle } from "~/components/DirectoryView/ViewModeToggle";
 import { LoaderView } from "~/components/Loader/LoaderView";
 import { viewerRegistry } from "~/components/viewerRegistry";
-import { useCachedSignedFetchFactory } from "~/hooks/useCachedSignedFetchFactory";
+import {
+  useCachedSignedFetchFactory,
+  useRangePrefetcher,
+} from "~/hooks/useCachedSignedFetchFactory";
 import { liveCredentials, resolveResourceId } from "~/utils/connectionsStore/selectors";
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
 import { getFileCategory } from "~/utils/fileType";
@@ -56,6 +59,9 @@ const HtmlViewer = lazy(() =>
     default: module.HtmlViewer,
   })),
 );
+
+/** One tile-source block: the TIFF header sits at the object's first bytes. */
+const HEADER_PREFETCH_BYTES = 64 * 1024;
 
 interface PluginViewerRouterProps {
   resourceId: string;
@@ -150,6 +156,23 @@ function PluginViewer({ resourceId, signedFetch, wrapLoadFetch }: PluginViewerRo
 }
 
 function PluginViewerRouter(props: PluginViewerRouterProps) {
+  // The viewer chunk still has to load; fetching the TIFF header block now
+  // means its first read does not wait for it. Only an OME-TIFF has a header
+  // at the object's first bytes, and the block size matches the tile source's
+  // so the loader's own read hits the prefetched bytes.
+  const prefetchRange = useRangePrefetcher();
+  const { resourceId, signedFetch } = props;
+  useEffect(() => {
+    let url: string | null = null;
+    try {
+      url = resolveResourceId(resourceId).httpsUrl;
+    } catch {
+      return;
+    }
+    if (!/\.ome\.tiff?$/i.test(url)) return;
+    prefetchRange(signedFetch, url, 0, HEADER_PREFETCH_BYTES - 1);
+  }, [resourceId, signedFetch, prefetchRange]);
+
   // Zero overhead when no plugin contributes a viewer: skip straight to the
   // built-in image viewer. Plugin components arrive as static imports (the
   // plugin package is in the bundle), so they render directly — no lazy().

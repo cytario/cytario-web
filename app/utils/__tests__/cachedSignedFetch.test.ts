@@ -779,3 +779,124 @@ describe("cachedSignedFetch with geotiff (every TIFF-based format rides signedFe
     expect(parked.every((response) => response.status === 206)).toBe(true);
   });
 });
+
+describe("cachedSignedFetch prefetch", () => {
+  test("a prefetched range is served from memory with no second GET", async () => {
+    const storage = makeMemoryStorage();
+    const factory = makeFactory(storage.dependencies);
+    const data = bytes(1024, 9);
+    const calls: Call[] = [];
+    const raw = makeS3(calls, data);
+
+    factory.prefetchRange(raw, OME_TIFF, 0, 1023);
+    await waitForWrites();
+    expect(calls.filter((call) => call.method === "GET")).toHaveLength(1);
+
+    const wrapped = factory.wrap(raw);
+    const response = await wrapped(OME_TIFF, { headers: { Range: "bytes=0-1023" } });
+    expect(response.status).toBe(206);
+    expect(new Uint8Array(await response.arrayBuffer())[0]).toBe(9);
+    // The prefetch already paid the one GET; the consumer's read adds none.
+    expect(calls.filter((call) => call.method === "GET")).toHaveLength(1);
+  });
+
+  test("a consumer that reads while the prefetch is in flight adds no GET", async () => {
+    const storage = makeMemoryStorage();
+    const factory = makeFactory(storage.dependencies);
+    const data = bytes(1024, 9);
+    const calls: Call[] = [];
+    // Hold the GET open so the consumer arrives mid-flight.
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const raw = vi.fn<SignedFetch>(async (url, init) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ method, headers, url });
+      if (method === "GET") await gate;
+      const slice = data.slice(0, 1024);
+      return new Response(slice, { status: 206, headers: { ETag: ETAG_1 } });
+    });
+
+    factory.prefetchRange(raw, OME_TIFF, 0, 1023);
+    const wrapped = factory.wrap(raw);
+    const pending = wrapped(OME_TIFF, { headers: { Range: "bytes=0-1023" } });
+    release?.();
+    const response = await pending;
+
+    expect(response.status).toBe(206);
+    expect(new Uint8Array(await response.arrayBuffer())[0]).toBe(9);
+    expect(calls.filter((call) => call.method === "GET")).toHaveLength(1);
+  });
+
+  test("a prefetch on a warm session is served from the persistent cache", async () => {
+    const storage = makeMemoryStorage();
+    const scope = nextScope();
+    const data = bytes(1024, 5);
+    const seedCalls: Call[] = [];
+    const seed = new CachedSignedFetchFactory(scope, storage.dependencies).wrap(
+      makeS3(seedCalls, data),
+    );
+    await seed(OME_TIFF, { headers: { Range: "bytes=0-1023" } });
+    await waitForWrites();
+    await new RangeCachePartition(scope, storage.dependencies).flush();
+
+    const warmCalls: Call[] = [];
+    const warm = new CachedSignedFetchFactory(scope, storage.dependencies);
+    warm.prefetchRange(makeS3(warmCalls, data), OME_TIFF, 0, 1023);
+    await waitForWrites();
+
+    expect(warmCalls.filter((call) => call.method === "GET")).toHaveLength(0);
+  });
+
+  test("an unconsumed prefetch is dropped once the bound is reached", async () => {
+    // Writes into Cache Storage fail here, so the persistent cache cannot serve
+    // the range back: what the prefetch holds in memory is all there is.
+    const storage = makeMemoryStorage();
+    const noStore: CacheDependencies = {
+      ...storage.dependencies,
+      openCache: async () =>
+        ({
+          match: async () => undefined,
+          put: async () => {
+            throw new Error("storage unavailable");
+          },
+          delete: async () => false,
+          keys: async () => [] as unknown as Request[],
+        }) as unknown as Cache,
+    };
+    const factory = makeFactory(noStore);
+    const data = bytes(12 * 1024, 3);
+    const calls: Call[] = [];
+    const raw = makeS3(calls, data);
+
+    for (let i = 0; i < 12; i += 1) {
+      factory.prefetchRange(raw, OME_TIFF, i * 1024, i * 1024 + 1023);
+    }
+    await waitForWrites();
+    const afterFill = calls.filter((call) => call.method === "GET").length;
+
+    // The earliest range is no longer held, so prefetching it again re-fetches
+    // instead of short-circuiting on the retained entry.
+    factory.prefetchRange(raw, OME_TIFF, 0, 1023);
+    await waitForWrites();
+    expect(calls.filter((call) => call.method === "GET").length).toBe(afterFill + 1);
+  });
+
+  test("a prefetch for another range does not satisfy the consumer", async () => {
+    const storage = makeMemoryStorage();
+    const factory = makeFactory(storage.dependencies);
+    const data = bytes(2048, 4);
+    const calls: Call[] = [];
+    const raw = makeS3(calls, data);
+
+    factory.prefetchRange(raw, OME_TIFF, 0, 1023);
+    await waitForWrites();
+
+    const wrapped = factory.wrap(raw);
+    const response = await wrapped(OME_TIFF, { headers: { Range: "bytes=1024-2047" } });
+    expect(response.status).toBe(206);
+    expect(calls.filter((call) => call.method === "GET").length).toBeGreaterThanOrEqual(2);
+  });
+});
