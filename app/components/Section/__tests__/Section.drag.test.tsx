@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { preloadFeatures } from "motion/react";
 import { useRef, type ReactNode } from "react";
 
 import { Section } from "../Section";
@@ -106,6 +107,12 @@ function pointerEvent(type: string, x: number, y: number) {
 // requestAnimationFrame, which happy-dom runs on a ~16ms real timer, so each
 // event is followed by a settle that lets the gesture frame fire.
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+
+// motion 15 ships pan/drag as an async-loaded feature bundle; the gesture is
+// inert until it arrives, so every suite awaits it once up front.
+beforeAll(async () => {
+  await preloadFeatures();
+});
 
 async function drag(el: Element, from: [number, number], to: [number, number], release = true) {
   const move = async (point: [number, number]) => {
