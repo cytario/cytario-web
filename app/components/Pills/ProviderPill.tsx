@@ -6,8 +6,8 @@ interface ProviderConfig {
 }
 
 const providers: Record<string, ProviderConfig> = {
-  aws: { label: "AWS S3", color: "amber" },
-  rustfs: { label: "RustFS", color: "teal" },
+  aws: { label: "AWS S3", color: "warning" },
+  rustfs: { label: "RustFS", color: "secondary" },
 };
 
 interface ProviderPillProps {
