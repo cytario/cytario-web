@@ -175,7 +175,7 @@ export const useViewerRegistryStore = create<ViewerRegistryStore>()(
           // view-sync gate settled so channel initialization proceeds.
           viewerStore.getState().setSharedViewsLoaded(true);
         } else {
-          attachAnnotationSync(viewerStore, showToast);
+          attachAnnotationSync(viewerStore, signedFetch, showToast);
           attachViewSync(viewerStore, signedFetch);
         }
 

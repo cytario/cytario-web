@@ -31,6 +31,12 @@ export function getSidecarKey(imageKey: string, kind: SidecarKind, owner = "*"):
   return `${base}.${kind}.${owner}.json`;
 }
 
+/** The S3 key prefix every sidecar of `kind` for `imageKey` starts with — the
+ *  wildcard key minus its `*.json` suffix, for a prefix listing. */
+export function getSidecarKeyPrefix(imageKey: string, kind: SidecarKind): string {
+  return getSidecarKey(imageKey, kind).slice(0, -"*.json".length);
+}
+
 /**
  * Owner id from a sidecar filename produced by `getSidecarKey`. The capture
  * is greedy up to the final `.json`, so an owner id that itself contains dots
@@ -53,8 +59,12 @@ export function isSidecarFilename(name: string): boolean {
   );
 }
 
-/** Path is a settings sidecar — same grammar as `parseOwnerFromKey`, for URL
- *  pathnames as well as filenames (the leading `/` is a valid separator). */
-export function isSettingsSidecarPath(path: string): boolean {
-  return parseOwnerFromKey(path, "settings") !== undefined;
+/** Path is a settings or annotations sidecar — same grammar as
+ *  `parseOwnerFromKey`, for URL pathnames as well as filenames (the leading
+ *  `/` is a valid separator). */
+export function isSidecarPath(path: string): boolean {
+  return (
+    parseOwnerFromKey(path, "settings") !== undefined ||
+    parseOwnerFromKey(path, "annotations") !== undefined
+  );
 }
