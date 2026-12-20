@@ -100,12 +100,17 @@ function getDeleteSidecarStatement(bucketArn: string, prefix: string) {
   };
 }
 
-/** `PutObject` scoped to a prefix via the Resource ARN — read-write/admin only. */
+/**
+ * `PutObject` scoped to a prefix via the Resource ARN — read-write/admin only.
+ * Also carries the multipart control-plane actions (AbortMultipartUpload,
+ * ListMultipartUploadParts) on the same ARN; `s3:CompleteMultipartUpload` is an
+ * API operation, not an IAM action key, and must never be listed.
+ */
 function getPutObjectStatement(bucketArn: string, prefix: string) {
   return {
     Sid: "PutObjectScopedToPrefix",
     Effect: "Allow",
-    Action: "s3:PutObject",
+    Action: ["s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
     Resource: objectArn(bucketArn, prefix),
   };
 }
@@ -142,7 +147,7 @@ export const buildRustfsSessionPolicy = ({
   const statements: Array<{
     Sid: string;
     Effect: string;
-    Action: string;
+    Action: string | string[];
     Resource: string | string[];
     Condition?: Record<string, Record<string, string | string[]>>;
   }> = [

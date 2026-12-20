@@ -35,6 +35,9 @@ export interface ConnectionProviderClient {
   /** True when the provider is credential-less and read-only — the connection
    * carries no STS credential and never needs one. */
   isPublic: boolean;
+  /** Whether the provider serves the presigned-PUT multipart data plane the
+   * browser-direct upload flow needs. */
+  browserUploadSupported: boolean;
 }
 
 /** Static config + STS credentials + live health for one connection. */

@@ -3,7 +3,7 @@ import { buildRustfsSessionPolicy } from "../rustfsSessionPolicy";
 interface PolicyStatement {
   Sid: string;
   Effect: "Allow" | "Deny";
-  Action: string;
+  Action: string | string[];
   Resource: string | string[];
   Condition?: {
     StringLike?: {
@@ -20,7 +20,7 @@ interface ParsedPolicy {
 const parse = (json: string): ParsedPolicy => JSON.parse(json) as ParsedPolicy;
 
 const findStatement = (policy: ParsedPolicy, action: string): PolicyStatement => {
-  const stmt = policy.Statement.find((s) => s.Action === action);
+  const stmt = policy.Statement.find((s) => [s.Action].flat().includes(action));
   if (!stmt) throw new Error(`No statement with Action=${action}`);
   return stmt;
 };
@@ -48,6 +48,14 @@ describe("buildRustfsSessionPolicy", () => {
 
     const put = findStatement(policy, "s3:PutObject");
     expect(put.Resource).toBe("arn:aws:s3:::my-bucket/*");
+
+    const multipart = findStatement(policy, "s3:AbortMultipartUpload");
+    expect([multipart.Action].flat()).toEqual([
+      "s3:PutObject",
+      "s3:AbortMultipartUpload",
+      "s3:ListMultipartUploadParts",
+    ]);
+    expect(multipart.Resource).toBe("arn:aws:s3:::my-bucket/*");
   });
 
   test("prefix → ListBucket Condition anchors on `/`, GetObject on prefix/*", () => {
@@ -58,21 +66,39 @@ describe("buildRustfsSessionPolicy", () => {
 
     expect(findStatement(policy, "s3:GetObject").Resource).toBe("arn:aws:s3:::my-bucket/acme/*");
     expect(findStatement(policy, "s3:PutObject").Resource).toBe("arn:aws:s3:::my-bucket/acme/*");
+    expect(findStatement(policy, "s3:AbortMultipartUpload").Resource).toBe(
+      "arn:aws:s3:::my-bucket/acme/*",
+    );
+    expect(findStatement(policy, "s3:ListMultipartUploadParts").Resource).toBe(
+      "arn:aws:s3:::my-bucket/acme/*",
+    );
   });
 
-  test("read-only → no PutObject of any kind, DeleteObject only for sidecars", () => {
+  test("read-only → no PutObject or multipart action of any kind, DeleteObject only for sidecars", () => {
     const policy = parse(buildRustfsSessionPolicy(args({ accessLevel: "read-only" })));
 
-    expect(policy.Statement.some((s) => s.Action === "s3:PutObject")).toBe(false);
-    expect(policy.Statement.some((s) => s.Action === "s3:DeleteObject")).toBe(false);
+    expect(policy.Statement.some((s) => [s.Action].flat().includes("s3:PutObject"))).toBe(false);
+    expect(
+      policy.Statement.some((s) => [s.Action].flat().includes("s3:AbortMultipartUpload")),
+    ).toBe(false);
+    expect(
+      policy.Statement.some((s) => [s.Action].flat().includes("s3:ListMultipartUploadParts")),
+    ).toBe(false);
+    expect(policy.Statement.some((s) => [s.Action].flat().includes("s3:DeleteObject"))).toBe(false);
   });
 
-  test("annotate → sidecar Put/Delete only, no prefix-wide PutObject", () => {
+  test("annotate → sidecar Put/Delete only, no prefix-wide PutObject or multipart actions", () => {
     const policy = parse(buildRustfsSessionPolicy(args({ accessLevel: "annotate" })));
 
     expect(policy.Statement.some((s) => s.Sid === "PutOwnSidecars")).toBe(true);
     expect(policy.Statement.some((s) => s.Sid === "DeleteAnnotationSidecars")).toBe(true);
     expect(policy.Statement.some((s) => s.Sid === "PutObjectScopedToPrefix")).toBe(false);
+    expect(
+      policy.Statement.some((s) => [s.Action].flat().includes("s3:AbortMultipartUpload")),
+    ).toBe(false);
+    expect(
+      policy.Statement.some((s) => [s.Action].flat().includes("s3:ListMultipartUploadParts")),
+    ).toBe(false);
   });
 
   test("read-write/admin → prefix grant subsumes the sidecar scope", () => {
@@ -80,6 +106,17 @@ describe("buildRustfsSessionPolicy", () => {
 
     expect(policy.Statement.some((s) => s.Sid === "PutObjectScopedToPrefix")).toBe(true);
     expect(policy.Statement.some((s) => s.Sid === "PutOwnSidecars")).toBe(false);
+  });
+
+  test("read-write/admin carry the multipart actions on the prefix ARN", () => {
+    for (const accessLevel of ["read-write", "admin"] as const) {
+      const policy = parse(buildRustfsSessionPolicy(args({ accessLevel, prefix: "acme" })));
+      const scoped = policy.Statement.find((s) => s.Sid === "PutObjectScopedToPrefix");
+      expect(scoped).toBeDefined();
+      expect([scoped?.Action].flat()).toContain("s3:AbortMultipartUpload");
+      expect([scoped?.Action].flat()).toContain("s3:ListMultipartUploadParts");
+      expect(scoped?.Resource).toBe("arn:aws:s3:::my-bucket/acme/*");
+    }
   });
 
   // The invariant that motivated this module: the AWS variant's KMS statements
@@ -91,7 +128,9 @@ describe("buildRustfsSessionPolicy", () => {
       const policy = parse(buildRustfsSessionPolicy(args({ accessLevel })));
 
       for (const statement of policy.Statement) {
-        expect(statement.Action.startsWith("s3:")).toBe(true);
+        for (const action of [statement.Action].flat()) {
+          expect(action.startsWith("s3:")).toBe(true);
+        }
         for (const resource of [statement.Resource].flat()) {
           expect(resource).toMatch(/^arn:aws:s3:::/);
         }

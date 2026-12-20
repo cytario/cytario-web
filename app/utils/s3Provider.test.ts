@@ -103,6 +103,26 @@ describe("s3Provider utilities", () => {
       const config = getS3ProviderConfig(null, null, undefined);
       expect(config.sendsRoleArn).toBe(true);
     });
+
+    test("supports browser multipart upload for AWS", () => {
+      const config = getS3ProviderConfig(null, "eu-central-1", "aws");
+      expect(config.supportsBrowserMultipartUpload).toBe(true);
+    });
+
+    test("supports browser multipart upload for RustFS", () => {
+      const config = getS3ProviderConfig("https://rustfs-poc.cytar.io", "eu-central-1", "rustfs");
+      expect(config.supportsBrowserMultipartUpload).toBe(true);
+    });
+
+    test("does not support browser multipart upload for an untyped provider (heuristic fallback)", () => {
+      const config = getS3ProviderConfig("https://minio.internal:9000", null, undefined);
+      expect(config.supportsBrowserMultipartUpload).toBe(false);
+    });
+
+    test("does not support browser multipart upload for a null provider type", () => {
+      const config = getS3ProviderConfig("https://s3.cytar.io", "eu-central-1", null);
+      expect(config.supportsBrowserMultipartUpload).toBe(false);
+    });
   });
 
   describe("shouldUseSSL", () => {
