@@ -214,7 +214,9 @@
     "postcss": ">=8.5.10",
     "protocol-buffers-schema": ">=3.6.1",
     "wgsl_reflect": "1.2.3",
-    "@loaders.gl/3d-tiles": "4.5.5"
+    "@loaders.gl/3d-tiles": "4.5.5",
+    "effect": ">=3.22.1 <4",
+    "@luma.gl/gltf": "9.4.3"
   },
   "engines": {
     "node": ">=26"
