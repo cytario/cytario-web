@@ -70,15 +70,39 @@ export class WorkerPool {
   private usedFallback = false;
   /** Timers retrying circuit-broken slots; a pending retry counts as a starting worker. */
   private restartTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  /** Guards the fresh-slot attempt in `maybeFallback` against re-entry. */
+  private tryingFreshSlot = false;
+  /** Upper bound on workers; the pool grows towards it as tasks queue up. */
+  private readonly maxSize: number;
 
   constructor(workerPath: string, poolSize: number = 4, fallback?: DecodeFallback) {
     this.fallback = fallback;
     this.workerPath = workerPath;
-    for (let slot = 0; slot < poolSize; slot += 1) {
-      this.restarts.push([]);
-      this.startWorker(workerPath, slot);
-    }
+    this.maxSize = Math.max(1, poolSize);
+    for (let slot = 0; slot < poolSize; slot += 1) this.restarts.push([]);
+    // One worker starts eagerly so the first tile has somewhere to run the
+    // moment it arrives; the rest are spawned on demand by `processQueue`, so
+    // a cold open does not parse N worker scripts before its first decode.
+    this.startWorker(workerPath, 0);
     this.watchdog = setInterval(() => this.expireStalledTasks(), WATCHDOG_INTERVAL_MS);
+  }
+
+  /** Start another worker when tasks are waiting and there is room to grow. */
+  private growIfNeeded(): void {
+    if (this.terminated || this.taskQueue.length === 0) return;
+    if (this.workerQueue.length > 0) return;
+    if (this.workers.length + this.restartTimers.size >= this.maxSize) return;
+    let slot = 0;
+    while (this.slotTaken(slot) && slot < this.maxSize) slot += 1;
+    if (slot >= this.maxSize) return;
+    this.startWorker(this.workerPath ?? "", slot);
+  }
+
+  private slotTaken(slot: number): boolean {
+    for (const worker of this.workers) {
+      if (this.workerSlot.get(worker) === slot) return true;
+    }
+    return this.restartTimers.has(slot);
   }
 
   private startWorker(workerPath: string, slot: number): void {
@@ -207,6 +231,25 @@ export class WorkerPool {
     if (this.terminated || !this.fallback || this.usedFallback) return;
     if (this.readyWorkers.size > 0) return;
     if (this.workers.some((worker) => !this.readyWorkers.has(worker))) return;
+    // The pool grows on demand, so a single broken slot must not send decoding
+    // to the main thread while other slots were never even started: try a fresh
+    // slot first and fall back only when no slot can be made to work.
+    if (!this.tryingFreshSlot) {
+      const starting = this.workers.length + this.restartTimers.size;
+      if (starting < this.maxSize) {
+        let slot = 0;
+        while (this.slotTaken(slot) && slot < this.maxSize) slot += 1;
+        if (slot < this.maxSize) {
+          this.tryingFreshSlot = true;
+          try {
+            this.startWorker(this.workerPath ?? "", slot);
+          } finally {
+            this.tryingFreshSlot = false;
+          }
+          if (this.workers.length > 0) return;
+        }
+      }
+    }
     this.usedFallback = true;
 
     const workers = [...this.workers];
@@ -249,6 +292,8 @@ export class WorkerPool {
 
   private processQueue() {
     if (this.terminated) return;
+    // Tasks are waiting while every worker is busy: grow towards the ceiling.
+    this.growIfNeeded();
     while (this.taskQueue.length > 0 && this.workerQueue.length > 0) {
       // Skip tasks the caller cancelled while queued: a fast zoom leaves
       // hundreds of stale decodes ahead of the tiles in view.

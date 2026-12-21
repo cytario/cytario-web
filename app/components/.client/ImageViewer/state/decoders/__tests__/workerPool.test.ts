@@ -104,6 +104,20 @@ beforeEach(() => {
 });
 
 describe("WorkerPool queue bounds", () => {
+  test("starts one worker and grows to its ceiling only as tasks queue", async () => {
+    const pool = makePool();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(StubWorker.instances.length).toBe(1);
+
+    const tasks = Array.from({ length: 2 }, () => pool.runTask(taskData(1024)));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(StubWorker.instances.length).toBe(2);
+
+    await StubWorker.drain();
+    await Promise.all(tasks);
+    pool.terminate();
+  });
+
   test("2,000 strip-sized tasks submitted synchronously are all accepted", async () => {
     const pool = makePool();
     // A 1,080-row level is ~1,000 strips of ~370 bytes: the whole warm
@@ -194,6 +208,36 @@ describe("WorkerPool queue bounds", () => {
     }
   });
 
+  test("a broken first slot tries a fresh slot before falling back", async () => {
+    // Only slot 0 is started until tasks queue, so its restart breaker can trip
+    // while the rest of the pool has never been touched. That must not send
+    // decoding to the main thread: a fresh slot is started instead.
+    const fallbackDecoded: WorkerTaskData[] = [];
+    const pool = new WorkerPool("stub-worker", 4, {
+      decode: async (data) => {
+        fallbackDecoded.push(data);
+        return new ArrayBuffer(3);
+      },
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(StubWorker.instances.length).toBe(1);
+
+      // Slot 0 exhausts its restart budget before any other slot exists.
+      StubWorker.failNextConstructions = 3;
+      StubWorker.instances[0].dispatch("error", new Error("boom"));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const task = pool.runTask(taskData(1024));
+      await StubWorker.drain();
+      expect(await task).toBeInstanceOf(ArrayBuffer);
+      expect(fallbackDecoded).toEqual([]);
+    } finally {
+      StubWorker.failNextConstructions = 0;
+      pool.terminate();
+    }
+  });
+
   test("one permanently failing slot never sends decoding to the main thread", async () => {
     const fallbackDecoded: WorkerTaskData[] = [];
     const pool = new WorkerPool("stub-worker", 4, {
@@ -203,9 +247,13 @@ describe("WorkerPool queue bounds", () => {
       },
     });
     try {
-      // All four slots come up ready.
+      // The pool starts one worker and grows to its ceiling when tasks queue:
+      // four tasks queued in the same tick spawn all four slots.
+      const warmup = Array.from({ length: 4 }, () => pool.runTask(taskData(1024)));
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(StubWorker.instances.length).toBe(4);
+      await StubWorker.drain();
+      await Promise.all(warmup);
 
       // Doom slot 0's worker; its two replacement attempts also die on
       // construction, exhausting the slot's restart budget. The other

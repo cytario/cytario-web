@@ -10,6 +10,7 @@ vi.mock("../sidecarRepository", () => ({
 }));
 
 const readAllMock = vi.mocked(SidecarRepository.readAll);
+const signedFetch = vi.fn() as never;
 
 let featureSeq = 0;
 const makeFeature = (): AnnotationFeature => ({
@@ -40,7 +41,7 @@ describe("readAllAnnotations", () => {
       "set-b": featureCollection([f2], "user-b"),
     });
 
-    const result = await readAllAnnotations("conn/slide.ome.tif");
+    const result = await readAllAnnotations("conn/slide.ome.tif", signedFetch);
 
     expect(result).toHaveLength(2);
     expect(result[0]).toEqual({
@@ -64,7 +65,7 @@ describe("readAllAnnotations", () => {
       "set-unnamed": featureCollection([makeFeature()], "user-b"),
     });
 
-    const result = await readAllAnnotations("conn/slide.ome.tif");
+    const result = await readAllAnnotations("conn/slide.ome.tif", signedFetch);
 
     expect(result[0].name).toBe("Tumor review");
     expect(result[1].name).toBeUndefined();
@@ -76,7 +77,7 @@ describe("readAllAnnotations", () => {
       "set-empty": featureCollection([], "user-empty"),
     });
 
-    const result = await readAllAnnotations("conn/slide.ome.tif");
+    const result = await readAllAnnotations("conn/slide.ome.tif", signedFetch);
 
     expect(result).toHaveLength(1);
     expect(result[0].id).toBe("set-a");
@@ -88,7 +89,7 @@ describe("readAllAnnotations", () => {
       "set-null": null as unknown as FeatureCollection,
     });
 
-    const result = await readAllAnnotations("conn/slide.ome.tif");
+    const result = await readAllAnnotations("conn/slide.ome.tif", signedFetch);
 
     expect(result).toHaveLength(1);
     expect(result[0].id).toBe("set-a");
@@ -97,7 +98,7 @@ describe("readAllAnnotations", () => {
   it("returns an empty array when no sidecars exist", async () => {
     readAllMock.mockResolvedValue({});
 
-    const result = await readAllAnnotations("conn/slide.ome.tif");
+    const result = await readAllAnnotations("conn/slide.ome.tif", signedFetch);
 
     expect(result).toEqual([]);
   });
@@ -105,9 +106,9 @@ describe("readAllAnnotations", () => {
   it("passes resourceId and the 'annotations' kind to SidecarRepository.readAll", async () => {
     readAllMock.mockResolvedValue({});
 
-    await readAllAnnotations("conn/slide.ome.tif");
+    await readAllAnnotations("conn/slide.ome.tif", signedFetch);
 
-    expect(readAllMock).toHaveBeenCalledWith("conn/slide.ome.tif", "annotations");
+    expect(readAllMock).toHaveBeenCalledWith("conn/slide.ome.tif", "annotations", signedFetch);
   });
 
   it("leaves createdBy undefined when cytario envelope is absent (QuPath export)", async () => {
@@ -116,7 +117,7 @@ describe("readAllAnnotations", () => {
       "qupath-set": featureCollection([f1]),
     });
 
-    const result = await readAllAnnotations("conn/slide.ome.tif");
+    const result = await readAllAnnotations("conn/slide.ome.tif", signedFetch);
 
     expect(result[0].createdBy).toBeUndefined();
   });
