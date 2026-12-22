@@ -1,4 +1,4 @@
-import { tableFromArrays } from "apache-arrow";
+import { Binary, tableFromArrays, vectorFromArray } from "apache-arrow";
 import { vi } from "vitest";
 
 import type { CellMarker, OverlayConfig } from "../../../../state/store/types";
@@ -183,6 +183,7 @@ describe("OverlaysLayer", () => {
       finishTile: vi.fn(),
       showToast,
       frameQuery: true,
+      frameDensity: { span: 4096 },
     }) as unknown as { props: { getTileData: (t: unknown) => Promise<unknown> } };
 
     await layer.props.getTileData({
@@ -192,7 +193,14 @@ describe("OverlaysLayer", () => {
     });
 
     expect(calls).toEqual([
-      ["res-1", { z: -4, x: 0, y: 0 }, ["marker_positive_CD3"], null, [0, 0, 3000, 2000]],
+      [
+        "res-1",
+        { z: -4, x: 0, y: 0 },
+        ["marker_positive_CD3"],
+        null,
+        [0, 0, 3000, 2000],
+        { span: 4096 },
+      ],
     ]);
     vi.doUnmock("~/utils/db/getTileDataWasm");
     vi.doUnmock("../../../../utils/sharedTileCache");
@@ -235,7 +243,9 @@ describe("OverlaysLayer", () => {
       bbox: { left: 0, top: 0, right: 512, bottom: 512 },
     });
 
-    expect(calls).toEqual([["res-1", { z: 0, x: 0, y: 0 }, ["marker_positive_CD3"], null, null]]);
+    expect(calls).toEqual([
+      ["res-1", { z: 0, x: 0, y: 0 }, ["marker_positive_CD3"], null, null, null],
+    ]);
     vi.doUnmock("~/utils/db/getTileDataWasm");
     vi.doUnmock("../../../../utils/sharedTileCache");
   });
@@ -326,5 +336,42 @@ describe("OverlaysLayer", () => {
     const subLayers = renderTile(renderSubLayers, OVERLAY_POLYGON_TILE_LIMIT, 2) as unknown[];
 
     expect(subLayers).toHaveLength(2);
+  });
+
+  test("a frame renders polygon and centroid runs from one table, per bucket", () => {
+    const layer = buildLayer({ frameQuery: true });
+    const renderSubLayers = layer.props.renderSubLayers as (
+      props: Record<string, unknown>,
+    ) => unknown;
+
+    // A frame query orders its rows by bucket and nulls each dense bucket's
+    // geometry: rows 0-1 are a sparse bucket (polygons), rows 2-3 a dense one.
+    const arrowTable = tableFromArrays({
+      id: [1, 2, 3, 4],
+      x: [10.5, 20.5, 30.5, 40.5],
+      y: [1.5, 2.5, 3.5, 4.5],
+      marker_bitmask: [1, 1, 1, 1],
+      geom: vectorFromArray(
+        [new Uint8Array([1]), new Uint8Array([2]), null, null],
+        new Binary(),
+      ) as never,
+    });
+
+    const subLayers = renderSubLayers({
+      id: "MarkersLayer-res-1-frame",
+      data: arrowTable,
+      tile: { index: { z: -4, x: 0, y: 0 } },
+    }) as unknown[];
+
+    // Two polygon layers for the sparse bucket, one scatter layer for the dense.
+    expect(subLayers).toHaveLength(3);
+    expect(subLayers.filter((s) => s instanceof AdditiveScatterplotLayer)).toHaveLength(1);
+    const points = subLayers[2] as {
+      props: { data: { length: number; attributes: { getPosition: { value: Float64Array } } } };
+    };
+    expect(points.props.data.length).toBe(2);
+    expect(Array.from(points.props.data.attributes.getPosition.value)).toEqual([
+      30.5, 3.5, 40.5, 4.5,
+    ]);
   });
 });

@@ -2,7 +2,7 @@ import { type Table } from "apache-arrow";
 
 import { createDatabase, releaseDatabase } from "./createDatabase";
 import { ensureSpatialLoaded } from "./ensureSpatialLoaded";
-import { getGeomQuery, type QueryBounds } from "./getGeomQuery";
+import { getGeomQuery, type FrameDensity, type QueryBounds } from "./getGeomQuery";
 import { type OverlayConfig } from "./overlayConfig";
 import { resolveResourceId } from "../connectionsStore/selectors";
 
@@ -23,13 +23,21 @@ export async function getTileDataWasm(
   markerColumns: string[] = [],
   config?: OverlayConfig | null,
   bounds?: QueryBounds | null,
+  density?: FrameDensity | null,
 ): Promise<Table | null> {
   try {
     const { credentials, region, endpoint, s3Uri } = resolveResourceId(resourceId);
     const connection = await createDatabase(resourceId, credentials, { region, endpoint });
     try {
       await ensureSpatialLoaded(connection);
-      const tileQuery = getGeomQuery(s3Uri, tileIndex, markerColumns, config, bounds ?? undefined);
+      const tileQuery = getGeomQuery(
+        s3Uri,
+        tileIndex,
+        markerColumns,
+        config,
+        bounds ?? undefined,
+        density ?? undefined,
+      );
       const arrowTable = await connection.query(tileQuery);
 
       if (arrowTable.numRows === 0) {

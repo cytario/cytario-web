@@ -1,5 +1,5 @@
-import type { ToastData } from "@cytario/design";
-import { AccessorContext } from "@deck.gl/core";
+import { type ToastData } from "@cytario/design";
+import { AccessorContext, type Layer } from "@deck.gl/core";
 import { type _TileLoadProps as TileLoadProps, TileLayer } from "@deck.gl/geo-layers";
 import { PolygonLayer } from "@deck.gl/layers";
 import { type Table } from "apache-arrow";
@@ -12,7 +12,7 @@ import { blendMarkerColor, MarkerProps } from "./markerUniforms";
 import { SingleFrameTileset, frameBoundsOf } from "./SingleFrameTileset";
 import { type CellMarker, type OverlayConfig } from "../../../state/store/types";
 import { OVERLAY_CACHE_NS, getCachedTile } from "../../../utils/sharedTileCache";
-import { OVERLAY_POLYGON_TILE_LIMIT } from "~/utils/db/getGeomQuery";
+import { OVERLAY_POLYGON_TILE_LIMIT, type FrameDensity } from "~/utils/db/getGeomQuery";
 import { overlayConfigHash } from "~/utils/db/overlayConfig";
 import { shouldReportOverlayError } from "~/utils/db/overlayErrorOnce";
 
@@ -39,6 +39,9 @@ interface OverlaysLayerProps {
    *  tile — a static surface (the capture deck) never pans, so a tile grid
    *  would only multiply full scans of the parquet. */
   frameQuery?: boolean;
+  /** The on-screen tile grid the frame's rows are bucketed into, so the polygon
+   *  cap is judged per tile as the viewer drew it. */
+  frameDensity?: FrameDensity | null;
   /** Bound at the React call site (useToast) — deck layers live outside the tree. */
   showToast?: (toast: Omit<ToastData, "id">) => void;
 }
@@ -61,6 +64,56 @@ interface RenderContext {
   fileMarkers: Record<string, CellMarker>;
   enabledMarkers: string[];
 }
+
+/** Contiguous runs of rows that draw as polygons (geometry present) or as
+ *  centroids (geometry null). A frame query orders its rows by the on-screen
+ *  tile grid and nulls the geometry of each bucket past the polygon cap, so a
+ *  run is one bucket's rows — the same regions the viewer drew. */
+interface GeomRun {
+  table: Table;
+  start: number;
+  end: number;
+  hasGeometry: boolean;
+  suffix: string;
+}
+
+const geomRuns = (arrowTable: Table, perBucket: boolean): GeomRun[] => {
+  const numRows = arrowTable.numRows;
+  const geomCol = arrowTable.getChild("geom");
+  if (!geomCol) {
+    return [{ table: arrowTable, start: 0, end: numRows, hasGeometry: false, suffix: "" }];
+  }
+  // A live tile is one bucket already: its own row count decides. A frame query
+  // carries the bucket's verdict in the geometry column instead.
+  if (!perBucket && numRows > OVERLAY_POLYGON_TILE_LIMIT) {
+    return [{ table: arrowTable, start: 0, end: numRows, hasGeometry: false, suffix: "" }];
+  }
+  // The whole table usually draws one way; skip the per-row walk then.
+  if (geomCol.nullCount === 0) {
+    return [{ table: arrowTable, start: 0, end: numRows, hasGeometry: true, suffix: "" }];
+  }
+  if (geomCol.nullCount === numRows) {
+    return [{ table: arrowTable, start: 0, end: numRows, hasGeometry: false, suffix: "" }];
+  }
+
+  const runs: GeomRun[] = [];
+  let start = 0;
+  let hasGeometry = numRows === 0 ? true : geomCol.get(0) !== null;
+  const push = (end: number) => {
+    const table = start === 0 && end === numRows ? arrowTable : arrowTable.slice(start, end);
+    runs.push({ table, start, end, hasGeometry, suffix: `-r${start}` });
+  };
+  for (let index = 1; index < numRows; index++) {
+    const current = geomCol.get(index) !== null;
+    if (current !== hasGeometry) {
+      push(index);
+      start = index;
+      hasGeometry = current;
+    }
+  }
+  push(numRows);
+  return runs;
+};
 
 /** Per-row bitmask of the enabled markers, computed from the tile's
  *  marker_bitmask column with the full-bitmask extraction cached per table. */
@@ -114,6 +167,63 @@ const buildMarkerMasks = (
   return markerMasks;
 };
 
+const renderPolygonSubLayers = (
+  { arrowTable, numRows, props, markerProps, fileMarkers, enabledMarkers }: RenderContext,
+  strokeOpacity: number,
+) => {
+  const markerMasks = buildMarkerMasks(arrowTable, numRows, fileMarkers, enabledMarkers);
+
+  const getLineWidth = 1;
+  const lineWidthMinPixels = 1;
+
+  const polygonAccessor = getPolygon(arrowTable);
+
+  const fillLayer = new AdditivePolygonLayer({
+    ...props,
+    id: `${props.id}-fill`,
+    parameters: additiveBlendParameters,
+    data: arrowTable,
+    getPolygon: (_d: unknown, context: AccessorContext<unknown>) =>
+      polygonAccessor(context.index, context),
+    // @ts-expect-error - Custom props not in deck.gl's base layer types
+    getMarkerMask: (_d: unknown, { index }: { index: number }) => {
+      return markerMasks[index];
+    },
+    markerProps,
+    filled: true,
+    pickable: true,
+  });
+
+  // Separate stroke layer (SolidPolygonLayer doesn't support strokes); both layers are
+  // always created to keep structure consistent and avoid tile reloads.
+  const strokeLayer = new PolygonLayer({
+    ...props,
+    id: `${props.id}-stroke`,
+    // Additive like the fills: strokes from separate overlay files accumulate
+    // in the offscreen pass instead of the last-drawn file overwriting the rest.
+    parameters: additiveBlendParameters,
+    data: arrowTable,
+    getPolygon: (_d: unknown, context: AccessorContext<unknown>) =>
+      polygonAccessor(context.index, context),
+    getLineColor: (_d: unknown, { index }: { index: number }) => {
+      if (strokeOpacity === 0 || markerMasks[index] === 0) {
+        return [0, 0, 0, 0];
+      }
+      return blendMarkerColor(markerProps, markerMasks[index]);
+    },
+    getLineWidth: getLineWidth,
+    lineWidthMinPixels,
+    filled: false,
+    stroked: true,
+    pickable: false,
+    updateTriggers: {
+      getLineColor: [strokeOpacity, enabledMarkers, markerProps],
+    },
+  });
+
+  return [fillLayer, strokeLayer];
+};
+
 const renderPointSubLayer = ({
   arrowTable,
   numRows,
@@ -165,6 +275,7 @@ export const OverlaysLayer = ({
   loadTile,
   finishTile,
   frameQuery = false,
+  frameDensity = null,
   showToast,
 }: OverlaysLayerProps) => {
   // Config participates in cache/error identity: reconfiguring must invalidate cached
@@ -184,13 +295,23 @@ export const OverlaysLayer = ({
       // A frame query covers the whole rendered rectangle, so its result must
       // never be served for a screen tile at the same index.
       const bounds = frameQuery ? frameBoundsOf(bbox) : null;
-      const scope = bounds ? `frame:${bounds.join(",")}` : `${index.z}-${index.x}-${index.y}`;
+      const span = bounds ? (frameDensity?.span ?? null) : null;
+      const scope = bounds
+        ? `frame:${bounds.join(",")}:${span ?? "dense"}`
+        : `${index.z}-${index.x}-${index.y}`;
 
       // Shared across panels: the 2nd ImagePanel reuses the 1st panel's DuckDB result.
       const cacheKey = `${resourceId}|${scope}|${allMarkerKeys.join(",")}|${configHash}`;
       const data = await getCachedTile(OVERLAY_CACHE_NS, cacheKey, async () => {
         const { getTileDataWasm } = await import("~/utils/db/getTileDataWasm");
-        return getTileDataWasm(resourceId, index, allMarkerKeys, overlayConfig, bounds);
+        return getTileDataWasm(
+          resourceId,
+          index,
+          allMarkerKeys,
+          overlayConfig,
+          bounds,
+          span === null ? null : { span },
+        );
       });
 
       return data;
@@ -280,63 +401,40 @@ export const OverlaysLayer = ({
         enabledMarkers,
       };
 
-      // Centroids once a tile carries more polygons than the renderer can
-      // triangulate cheaply — the tile's own row count decides, not the zoom.
-      if (numRows > OVERLAY_POLYGON_TILE_LIMIT || !arrowTable.getChild("geom")) {
-        return renderPointSubLayer(pointRenderContext);
+      const runs = geomRuns(arrowTable, frameQuery);
+      const subLayers: Layer[] = [];
+      for (const run of runs) {
+        const runProps = run.suffix ? { ...props, id: `${props.id}${run.suffix}` } : props;
+        if (!run.hasGeometry) {
+          subLayers.push(
+            renderPointSubLayer({
+              ...pointRenderContext,
+              arrowTable: run.table,
+              numRows: run.end - run.start,
+              positionsFlat: positionsFlat.subarray(run.start * 2, run.end * 2),
+              props: runProps,
+            }),
+          );
+          continue;
+        }
+        subLayers.push(
+          ...renderPolygonSubLayers(
+            {
+              arrowTable: run.table,
+              numRows: run.end - run.start,
+              positionsFlat,
+              props: runProps,
+              pointRadius,
+              pointRadiusMin,
+              markerProps,
+              fileMarkers,
+              enabledMarkers,
+            },
+            strokeOpacity,
+          ),
+        );
       }
-
-      const markerMasks = buildMarkerMasks(arrowTable, numRows, fileMarkers, enabledMarkers);
-
-      const getLineWidth = 1;
-      const lineWidthMinPixels = 1;
-
-      const polygonAccessor = getPolygon(arrowTable);
-
-      const fillLayer = new AdditivePolygonLayer({
-        ...props,
-        id: `${props.id}-fill`,
-        parameters: additiveBlendParameters,
-        data: arrowTable,
-        getPolygon: (_d: unknown, context: AccessorContext<unknown>) =>
-          polygonAccessor(context.index, context),
-        // @ts-expect-error - Custom props not in deck.gl's base layer types
-        getMarkerMask: (_d: unknown, { index }: { index: number }) => {
-          return markerMasks[index];
-        },
-        markerProps,
-        filled: true,
-        pickable: true,
-      });
-
-      // Separate stroke layer (SolidPolygonLayer doesn't support strokes); both layers are
-      // always created to keep structure consistent and avoid tile reloads.
-      const strokeLayer = new PolygonLayer({
-        ...props,
-        id: `${props.id}-stroke`,
-        // Additive like the fills: strokes from separate overlay files accumulate
-        // in the offscreen pass instead of the last-drawn file overwriting the rest.
-        parameters: additiveBlendParameters,
-        data: arrowTable,
-        getPolygon: (_d: unknown, context: AccessorContext<unknown>) =>
-          polygonAccessor(context.index, context),
-        getLineColor: (_d: unknown, { index }: { index: number }) => {
-          if (strokeOpacity === 0 || markerMasks[index] === 0) {
-            return [0, 0, 0, 0];
-          }
-          return blendMarkerColor(markerProps, markerMasks[index]);
-        },
-        getLineWidth: getLineWidth,
-        lineWidthMinPixels,
-        filled: false,
-        stroked: true,
-        pickable: false,
-        updateTriggers: {
-          getLineColor: [strokeOpacity, enabledMarkers, markerProps],
-        },
-      });
-
-      return [fillLayer, strokeLayer];
+      return subLayers.length === 1 ? subLayers[0] : subLayers;
     },
 
     onTileError: (error) => {
