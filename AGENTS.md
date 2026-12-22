@@ -318,6 +318,10 @@ Follow-up cleanup tracked in C-201.
 2. Semantic Release: auto-version from commit history
 3. Container Build: multi-stage Docker → GHCR
 
+All jobs stay on GitHub-hosted runners. The container build's `linux/arm64` leg
+uses the standard `ubuntu-24.04-arm` label — **not** `ubuntu-24.04-arm64`,
+which is a larger runner and is billed on public repositories.
+
 ### Branching
 
 - `main` is the default and release branch
