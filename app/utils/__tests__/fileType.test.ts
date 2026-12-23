@@ -173,3 +173,19 @@ describe("query-string and fragment handling", () => {
     expect(getFileCategory("data.csv?range=0-100")).toBe("tabular");
   });
 });
+
+describe("archive category", () => {
+  test("identifies ZIP archives with the archive category and ZIP label", () => {
+    expect(getFileType("results-bundle.zip")).toBe("ZIP (archive)");
+    expect(getFileType("RESULTS-BUNDLE.ZIP")).toBe("ZIP (archive)");
+    expect(getFileCategory("results-bundle.zip")).toBe("archive");
+    expect(getFileCategory("results-bundle.zip?sig=abc")).toBe("archive");
+    expect(getFileTypeEntry("results-bundle.zip")?.label).toBe("ZIP (archive)");
+    expect(getFileTypeEntry("results-bundle.zip")?.icon).toBe("Archive");
+  });
+
+  test("does not leak the archive category into other extensions", () => {
+    expect(getFileCategory("notes.zip.bak")).not.toBe("archive");
+    expect(getFileCategory("zipped.txt")).toBe("text");
+  });
+});

@@ -17,7 +17,7 @@ export type FileType =
 
 /** Broad rendering category — determines which viewer component handles a file. */
 export type FileCategory =
-  "image" | "text" | "markdown" | "tabular" | "document" | "interactive-html" | "none";
+  "image" | "text" | "markdown" | "tabular" | "document" | "interactive-html" | "archive" | "none";
 
 interface FileTypeEntry {
   pattern: RegExp;
@@ -124,6 +124,13 @@ const STATIC_FILE_TYPES: FileTypeEntry[] = [
     label: "Markdown",
     icon: "File",
     category: "markdown",
+  },
+  {
+    pattern: /\.zip$/i,
+    type: "ZIP (archive)",
+    label: "ZIP (archive)",
+    icon: "Archive",
+    category: "archive",
   },
   {
     pattern: /\.txt$/i,
