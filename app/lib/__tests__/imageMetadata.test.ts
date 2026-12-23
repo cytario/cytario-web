@@ -2,10 +2,15 @@ import { imageMetadata } from "../imageMetadata";
 import type { FormatHandler, Image, LoadOptions } from "@cytario/plugin-api";
 import { formatRegistry } from "~/components/ImageViewer/state/formatRegistry";
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
+import { listObjectsClient } from "~/utils/listObjects/listObjectsClient";
 import { createSignedFetch } from "~/utils/signedFetch";
 
 vi.mock("~/utils/signedFetch", () => ({
   createSignedFetch: vi.fn(() => async () => new Response(null, { status: 200 })),
+}));
+
+vi.mock("~/utils/listObjects/listObjectsClient", () => ({
+  listObjectsClient: vi.fn(async () => ({ contents: [], commonPrefixes: [], isCapped: false })),
 }));
 
 // Unit-level: the built-ins chunk stays mocked so these tests control the
@@ -148,5 +153,44 @@ describe("imageMetadata.size", () => {
 
   test("returns null when the connection cannot be resolved", async () => {
     await expect(imageMetadata.size("missing", "slide.ome.tif")).resolves.toBeNull();
+  });
+
+  test("adds the companion directory's bytes to a companion-layout file's size", async () => {
+    signedFetch.mockResolvedValue(
+      new Response(null, { status: 200, headers: { "content-length": "4096" } }) as never,
+    );
+    vi.mocked(listObjectsClient).mockResolvedValueOnce({
+      contents: [
+        { Key: "data/_slide_/a.ets", Size: 1000 } as never,
+        { Key: "data/_slide_/b.ets", Size: 2000 } as never,
+      ],
+      commonPrefixes: [],
+      isCapped: false,
+    });
+
+    await expect(imageMetadata.size("conn-1", "slide.vsi")).resolves.toBe(7096);
+    expect(listObjectsClient).toHaveBeenCalledWith(
+      expect.objectContaining({ bucketName: "bucket-1", id: "conn-1" }),
+      expect.anything(),
+      expect.objectContaining({ prefix: "data/_slide_/", recursive: true }),
+    );
+  });
+
+  test("does not list anything for a plain single-object file", async () => {
+    signedFetch.mockResolvedValue(
+      new Response(null, { status: 200, headers: { "content-length": "4096" } }) as never,
+    );
+
+    await expect(imageMetadata.size("conn-1", "slide.ome.tif")).resolves.toBe(4096);
+    expect(listObjectsClient).not.toHaveBeenCalled();
+  });
+
+  test("degrades to the header size when the companion listing fails", async () => {
+    signedFetch.mockResolvedValue(
+      new Response(null, { status: 200, headers: { "content-length": "4096" } }) as never,
+    );
+    vi.mocked(listObjectsClient).mockRejectedValueOnce(new Error("CORS"));
+
+    await expect(imageMetadata.size("conn-1", "slide.vsi")).resolves.toBe(4096);
   });
 });

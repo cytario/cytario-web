@@ -71,6 +71,7 @@ describe("public surface", () => {
           list: () => Promise.resolve([]),
           size: () => Promise.resolve(null),
         }),
+        storageLayout: () => Promise.resolve(null),
         assumeComputeRole: () =>
           Promise.resolve({
             signedFetch: () => Promise.resolve(new Response()),
@@ -161,6 +162,7 @@ describe("public surface", () => {
           list: () => Promise.resolve([]),
           size: () => Promise.resolve(null),
         }),
+        storageLayout: () => Promise.resolve(null),
         assumeComputeRole: () =>
           Promise.resolve({
             signedFetch: () => Promise.resolve(new Response()),
@@ -244,6 +246,7 @@ describe("public surface", () => {
           list: () => Promise.resolve([]),
           size: () => Promise.resolve(null),
         }),
+        storageLayout: () => Promise.resolve(null),
         assumeComputeRole: () =>
           Promise.resolve({
             signedFetch: () => Promise.resolve(new Response()),
@@ -327,6 +330,7 @@ describe("public surface", () => {
           list: () => Promise.resolve([]),
           size: () => Promise.resolve(null),
         }),
+        storageLayout: () => Promise.resolve(null),
         assumeComputeRole: () =>
           Promise.resolve({
             signedFetch: () => Promise.resolve(new Response()),
@@ -409,6 +413,7 @@ describe("public surface", () => {
           list: () => Promise.resolve([]),
           size: () => Promise.resolve(null),
         }),
+        storageLayout: () => Promise.resolve(null),
         assumeComputeRole: () =>
           Promise.resolve({
             signedFetch: () => Promise.resolve(new Response()),

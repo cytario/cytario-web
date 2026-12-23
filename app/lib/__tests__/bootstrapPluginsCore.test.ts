@@ -268,6 +268,7 @@ describe("bootstrapPluginsCore (SDS-CY-010403)", () => {
         catalogConnections: vi.fn(),
         connectionFetch: vi.fn(),
         objectStore: vi.fn(),
+        storageLayout: vi.fn(),
         assumeComputeRole: vi.fn(),
         exchangeToken: vi.fn(),
         mintJobBrokerToken: vi.fn(),

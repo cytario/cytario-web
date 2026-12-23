@@ -11,6 +11,7 @@ export const noopHostCapabilities: HostCapabilities = {
   objectStore: () => {
     throw new Error("host capabilities are server-only");
   },
+  storageLayout: () => Promise.reject(new Error("host capabilities are server-only")),
   assumeComputeRole: () => Promise.reject(new Error("host capabilities are server-only")),
   exchangeToken: () => Promise.reject(new Error("host capabilities are server-only")),
   mintJobBrokerToken: () => Promise.reject(new Error("host capabilities are server-only")),

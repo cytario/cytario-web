@@ -25,6 +25,7 @@ import type {
   JobRuntimeUpdate,
   JobStatus,
   ObjectStore,
+  StorageLayoutInfo,
   TokenGrant,
 } from "@cytario/plugin-api";
 import { pickGrantForUser } from "~/.server/auth/getSessionCredentials";
@@ -35,6 +36,8 @@ import {
 import { cytarioConfig } from "~/config";
 import { listConnections } from "~/routes/connections/connections.server";
 import type { ConnectionConfigWithGrants } from "~/routes/connections/connections.server";
+import { getFileTypeEntry } from "~/utils/fileType";
+import { companionDirectoryPrefix } from "~/utils/leafDirectory";
 
 function requireRequestData() {
   const data = hostRequestStorage.getStore();
@@ -131,6 +134,16 @@ class HostCapabilitiesImpl implements HostCapabilities {
 
   objectStore(): ObjectStore {
     return createObjectStore();
+  }
+
+  async storageLayout(path: string): Promise<StorageLayoutInfo | null> {
+    const layout = getFileTypeEntry(path)?.storageLayout;
+    if (!layout) return null;
+    const companionPrefix = layout === "companion" ? companionDirectoryPrefix(path) : null;
+    return {
+      storageLayout: layout,
+      ...(companionPrefix ? { companionPrefix } : {}),
+    };
   }
 
   assumeComputeRole(
