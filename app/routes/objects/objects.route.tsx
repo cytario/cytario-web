@@ -291,7 +291,7 @@ export default function ObjectsRoute() {
       return (
         <ClientOnly fallback={<LoaderView label="Loading data…" />}>
           <Suspense fallback={<LoaderView label="Loading data…" />}>
-            <DataGrid resourceId={resourceId} />
+            <DataGrid key={resourceId} resourceId={resourceId} />
           </Suspense>
         </ClientOnly>
       );
