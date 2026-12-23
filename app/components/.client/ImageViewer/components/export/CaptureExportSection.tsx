@@ -362,14 +362,16 @@ export const CaptureExportSection = () => {
        * interaction; torn down with the run (or the section) by React. */}
       {activeRun && (
         <CaptureDeck
-          // Remount per framed view state: the deck derives all of its settle
-          // state (viewport, tile readiness) from the frame it mounts for.
-          key={`${activeRun.plan.viewState.target.join(",")}@${activeRun.plan.viewState.zoom}`}
+          // Remount per framed view state and output size: the deck derives
+          // all of its settle state (viewport, tile readiness) from the frame
+          // it mounts for.
+          key={`${activeRun.plan.viewState.target.join(",")}@${activeRun.plan.viewState.zoom}@${activeRun.plan.frame.width}x${activeRun.plan.frame.height}`}
           imagePanelId={activeRun.plan.imagePanelId}
           viewState={activeRun.plan.viewState}
           width={activeRun.plan.frame.width}
           height={activeRun.plan.frame.height}
           pixelScale={activeRun.plan.pixelScale}
+          overlayTileSpan={activeRun.plan.overlayTileSpan}
           excludeAnnotationId={activeRun.regionFeatureId}
           onSettled={handleSettled}
           onFailed={fail}

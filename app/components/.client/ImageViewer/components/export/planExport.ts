@@ -3,9 +3,10 @@ import { fallbackRenderLimits, type ExportRenderLimits } from "./clamp";
 import type { ResolutionPreset } from "./composeCapture";
 import { outputPixelsPerViewerPixel, type Legend } from "./decorations";
 import { rectangleRegions } from "./regionSelection";
-import { channelsStateForPanel, layersStateForPanel } from "../../state/store/selectors";
+import { channelsStateForPanel, layersStateForPanel, select } from "../../state/store/selectors";
 import type { ViewerStore, ViewerStoreSource, ViewState } from "../../state/store/types";
 import { geometriesBounds } from "../annotations/flyToFeature";
+import { screenTileSpan } from "~/utils/db/getTileBoundingBox";
 
 /** How long a run may wait for the capture deck to settle before failing.
  * The capture renders at the output's own resolution — usually finer than the
@@ -25,6 +26,9 @@ export interface CapturePlan {
   viewState: ViewState;
   /** Output px per viewer CSS px — scales the layers' pixel-sized marks. */
   pixelScale: number;
+  /** Level-0 side of one on-screen overlay tile at the captured view's zoom:
+   *  the capture judges polygon density per tile of this grid. */
+  overlayTileSpan: number;
   /** Acquisition metadata — the pixel-size source. */
   metadata: NonNullable<ViewerStore["metadata"]>;
   /** The image panel captured — the deck renders it and the legend describes it. */
@@ -120,6 +124,7 @@ export const planExport = ({
     frame,
     viewState: viewStateForFrame(frame, viewStateActive),
     pixelScale: outputPixelsPerViewerPixel(preset.dpi),
+    overlayTileSpan: screenTileSpan(viewStateActive.zoom, select.minZoom(state), select.maxZoom()),
     metadata,
     imagePanelId: state.imagePanelIndex,
   };

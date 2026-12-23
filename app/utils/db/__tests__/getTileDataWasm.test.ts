@@ -59,6 +59,8 @@ describe("getTileDataWasm", () => {
       defaultTileIndex,
       [],
       undefined,
+      undefined,
+      undefined,
     );
   });
 
@@ -91,6 +93,8 @@ describe("getTileDataWasm", () => {
       `s3://${connectionConfig.bucketName}/data/file.parquet`,
       defaultTileIndex,
       markerColumns,
+      undefined,
+      undefined,
       undefined,
     );
   });

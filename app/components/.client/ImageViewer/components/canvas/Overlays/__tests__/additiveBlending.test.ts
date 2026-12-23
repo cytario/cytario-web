@@ -21,6 +21,7 @@ vi.mock("@deck.gl/geo-layers", () => ({
       this.props = props;
     }
   },
+  _Tileset2D: class {},
 }));
 
 vi.mock("@deck.gl/layers", () => ({

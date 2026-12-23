@@ -11,6 +11,7 @@ import {
 } from "./Overlays/OverlayComposite";
 import { isOverlayLayerId } from "./Overlays/OverlaysLayer";
 import { useOverlaysLayers } from "./Overlays/useOverlaysLayer";
+import { type FrameDensity } from "~/utils/db/getGeomQuery";
 
 export interface ViewerLayersResult {
   /** All layers from all providers, ready to spread into `<DeckGL layers={…}>`. */
@@ -34,13 +35,14 @@ export const useViewerLayers = (
   excludeAnnotationId: string | null = null,
   tileObserver?: TileReadinessObserver,
   tileRequestDebounceMs?: number,
+  frameDensity?: FrameDensity | null,
 ): ViewerLayersResult => {
   const { layers: channelLayers } = useChannelsLayer(
     imagePanelId,
     tileObserver,
     tileRequestDebounceMs,
   );
-  const { layers: overlayLayers } = useOverlaysLayers(imagePanelId);
+  const { layers: overlayLayers } = useOverlaysLayers(imagePanelId, frameDensity ?? null);
   const { layers: annotationLayers } = useAnnotationsLayer(
     imagePanelId,
     interactive,

@@ -1,10 +1,11 @@
-import { tableFromArrays } from "apache-arrow";
+import { Binary, tableFromArrays, vectorFromArray } from "apache-arrow";
 import { vi } from "vitest";
 
 import type { CellMarker, OverlayConfig } from "../../../../state/store/types";
 import { AdditiveScatterplotLayer } from "../AdditiveScatterplotLayer";
 import { createMarkerProps } from "../markerUniforms";
 import { OverlaysLayer } from "../OverlaysLayer";
+import { SingleFrameTileset } from "../SingleFrameTileset";
 import { OVERLAY_POLYGON_TILE_LIMIT } from "~/utils/db/getGeomQuery";
 
 // deck.gl's TileLayer constructor pulls in the whole runtime (luma.gl, gl
@@ -18,6 +19,7 @@ vi.mock("@deck.gl/geo-layers", () => ({
       this.props = props;
     }
   },
+  _Tileset2D: class {},
 }));
 
 vi.mock("@deck.gl/layers", () => ({
@@ -146,6 +148,109 @@ describe("OverlaysLayer", () => {
     expect(getTileDataBefore).toEqual(getTileDataAfter);
   });
 
+  test("a live panel keeps the viewport tile grid, a static frame queries once", () => {
+    expect(buildLayer({ frameDensity: null }).props.TilesetClass).toBeUndefined();
+    expect(buildLayer({ frameDensity: { span: 4096 } }).props.TilesetClass).toBe(
+      SingleFrameTileset,
+    );
+  });
+
+  test("the frame query is keyed on the frame rectangle, not the tile index", async () => {
+    vi.resetModules();
+    const calls: unknown[] = [];
+    vi.doMock("~/utils/db/getTileDataWasm", () => ({
+      getTileDataWasm: (...args: unknown[]) => {
+        calls.push(args);
+        return Promise.resolve(null);
+      },
+    }));
+    vi.doMock("../../../../utils/sharedTileCache", () => ({
+      OVERLAY_CACHE_NS: {},
+      getCachedTile: (_ns: object, _key: string, fetcher: () => Promise<unknown>) => fetcher(),
+    }));
+    const { OverlaysLayer: LayerWithMocks } = await import("../OverlaysLayer");
+    const fileMarkers = makeFileMarkers();
+    const layer = LayerWithMocks({
+      resourceId: "res-1",
+      overlayConfig: null,
+      fileMarkers,
+      enabledMarkers: ["marker_positive_CD3"],
+      markerProps: createMarkerProps(fileMarkers, 0.8),
+      imageWidth: 1024,
+      imageHeight: 1024,
+      minZoom: 0,
+      maxZoom: 8,
+      strokeOpacity: 1,
+      loadTile: vi.fn(),
+      finishTile: vi.fn(),
+      showToast,
+      frameDensity: { span: 4096 },
+    }) as unknown as { props: { getTileData: (t: unknown) => Promise<unknown> } };
+
+    await layer.props.getTileData({
+      id: "frame",
+      index: { z: -4, x: 0, y: 0 },
+      bbox: { left: 0, top: 0, right: 3000, bottom: 2000 },
+    });
+
+    expect(calls).toEqual([
+      [
+        "res-1",
+        { z: -4, x: 0, y: 0 },
+        ["marker_positive_CD3"],
+        null,
+        [0, 0, 4096, 4096],
+        { span: 4096 },
+      ],
+    ]);
+    vi.doUnmock("~/utils/db/getTileDataWasm");
+    vi.doUnmock("../../../../utils/sharedTileCache");
+  });
+
+  test("a live tile query asks for its own tile box, not the frame", async () => {
+    vi.resetModules();
+    const calls: unknown[] = [];
+    vi.doMock("~/utils/db/getTileDataWasm", () => ({
+      getTileDataWasm: (...args: unknown[]) => {
+        calls.push(args);
+        return Promise.resolve(null);
+      },
+    }));
+    vi.doMock("../../../../utils/sharedTileCache", () => ({
+      OVERLAY_CACHE_NS: {},
+      getCachedTile: (_ns: object, _key: string, fetcher: () => Promise<unknown>) => fetcher(),
+    }));
+    const { OverlaysLayer: LayerWithMocks } = await import("../OverlaysLayer");
+    const fileMarkers = makeFileMarkers();
+    const layer = LayerWithMocks({
+      resourceId: "res-1",
+      overlayConfig: null,
+      fileMarkers,
+      enabledMarkers: ["marker_positive_CD3"],
+      markerProps: createMarkerProps(fileMarkers, 0.8),
+      imageWidth: 1024,
+      imageHeight: 1024,
+      minZoom: 0,
+      maxZoom: 8,
+      strokeOpacity: 1,
+      loadTile: vi.fn(),
+      finishTile: vi.fn(),
+      showToast,
+    }) as unknown as { props: { getTileData: (t: unknown) => Promise<unknown> } };
+
+    await layer.props.getTileData({
+      id: "tile-1",
+      index: { z: 0, x: 0, y: 0 },
+      bbox: { left: 0, top: 0, right: 512, bottom: 512 },
+    });
+
+    expect(calls).toEqual([
+      ["res-1", { z: 0, x: 0, y: 0 }, ["marker_positive_CD3"], null, null, null],
+    ]);
+    vi.doUnmock("~/utils/db/getTileDataWasm");
+    vi.doUnmock("../../../../utils/sharedTileCache");
+  });
+
   test("tiles without a geom column render a point sub-layer instead of throwing", () => {
     const layer = buildLayer();
     const renderSubLayers = layer.props.renderSubLayers as (
@@ -232,5 +337,71 @@ describe("OverlaysLayer", () => {
     const subLayers = renderTile(renderSubLayers, OVERLAY_POLYGON_TILE_LIMIT, 2) as unknown[];
 
     expect(subLayers).toHaveLength(2);
+  });
+
+  test("a live tile with only some geometry still draws one polygon run", () => {
+    const layer = buildLayer();
+    const renderSubLayers = layer.props.renderSubLayers as (
+      props: Record<string, unknown>,
+    ) => unknown;
+
+    // A live tile is one bucket: its row count decides, not nulls in geom.
+    const arrowTable = tableFromArrays({
+      id: [1, 2, 3],
+      x: [1.5, 2.5, 3.5],
+      y: [1.5, 2.5, 3.5],
+      marker_bitmask: [1, 1, 1],
+      geom: vectorFromArray(
+        [new Uint8Array([1]), null, new Uint8Array([2])],
+        new Binary(),
+      ) as never,
+    });
+
+    const subLayers = renderSubLayers({
+      id: "tile-1",
+      data: arrowTable,
+      tile: { index: { z: -4, x: 0, y: 0 } },
+    }) as unknown[];
+
+    expect(Array.isArray(subLayers)).toBe(true);
+    expect(subLayers).toHaveLength(2);
+    expect(subLayers.some((layer) => layer instanceof AdditiveScatterplotLayer)).toBe(false);
+  });
+
+  test("a frame renders polygon and centroid runs from one table, per bucket", () => {
+    const layer = buildLayer({ frameDensity: { span: 4096 } });
+    const renderSubLayers = layer.props.renderSubLayers as (
+      props: Record<string, unknown>,
+    ) => unknown;
+
+    // A frame query orders its rows by bucket and nulls each dense bucket's
+    // geometry: rows 0-1 are a sparse bucket (polygons), rows 2-3 a dense one.
+    const arrowTable = tableFromArrays({
+      id: [1, 2, 3, 4],
+      x: [10.5, 20.5, 30.5, 40.5],
+      y: [1.5, 2.5, 3.5, 4.5],
+      marker_bitmask: [1, 1, 1, 1],
+      geom: vectorFromArray(
+        [new Uint8Array([1]), new Uint8Array([2]), null, null],
+        new Binary(),
+      ) as never,
+    });
+
+    const subLayers = renderSubLayers({
+      id: "MarkersLayer-res-1-frame",
+      data: arrowTable,
+      tile: { index: { z: -4, x: 0, y: 0 } },
+    }) as unknown[];
+
+    // Two polygon layers for the sparse bucket, one scatter layer for the dense.
+    expect(subLayers).toHaveLength(3);
+    expect(subLayers.filter((s) => s instanceof AdditiveScatterplotLayer)).toHaveLength(1);
+    const points = subLayers[2] as {
+      props: { data: { length: number; attributes: { getPosition: { value: Float64Array } } } };
+    };
+    expect(points.props.data.length).toBe(2);
+    expect(Array.from(points.props.data.attributes.getPosition.value)).toEqual([
+      30.5, 3.5, 40.5, 4.5,
+    ]);
   });
 });

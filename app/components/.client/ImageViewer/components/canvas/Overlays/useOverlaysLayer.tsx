@@ -16,10 +16,14 @@ import {
   type RGBA,
 } from "../../../state/store/types";
 import { useTilesLoading } from "../../../utils/useTilesLoading";
+import { type FrameDensity } from "~/utils/db/getGeomQuery";
 import { DEFAULT_OVERLAYS_FILL_OPACITY } from "~/utils/overlayDefaults";
 
 /** Creates the overlay marker layers for one image panel. */
-export const useOverlaysLayers = (imagePanelId: number): CytarioLayerResult => {
+export const useOverlaysLayers = (
+  imagePanelId: number,
+  frameDensity: FrameDensity | null = null,
+): CytarioLayerResult => {
   const { toast } = useToast();
   const metadata = useViewerStore(select.metadata);
   const minZoom = useViewerStore(select.minZoom);
@@ -59,6 +63,7 @@ export const useOverlaysLayers = (imagePanelId: number): CytarioLayerResult => {
         strokeOpacity: showCellOutline ? 1 : 0,
         loadTile,
         finishTile,
+        frameDensity,
         showToast: toast,
       });
     });
@@ -70,6 +75,7 @@ export const useOverlaysLayers = (imagePanelId: number): CytarioLayerResult => {
     maxZoom,
     fillOpacity,
     showCellOutline,
+    frameDensity,
     loadTile,
     finishTile,
     toast,
