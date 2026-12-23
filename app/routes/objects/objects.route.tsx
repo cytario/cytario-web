@@ -1,5 +1,5 @@
 import { useToast } from "@cytario/design";
-import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType } from "react";
 import { type MetaFunction, type ShouldRevalidateFunction, useLoaderData } from "react-router";
 
 import { clientLoader } from "./objects.clientLoader";
@@ -24,11 +24,11 @@ import {
   useCachedSignedFetchFactory,
   useRangePrefetcher,
 } from "~/hooks/useCachedSignedFetchFactory";
-import { liveCredentials, resolveResourceId } from "~/utils/connectionsStore/selectors";
+import { useSignedFetch } from "~/hooks/useSignedFetch";
+import { resolveResourceId } from "~/utils/connectionsStore/selectors";
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
 import { getFileCategory } from "~/utils/fileType";
 import { toToastVariant } from "~/utils/notifications";
-import { createSignedFetch } from "~/utils/signedFetch";
 
 const ImageViewer = lazy(() =>
   import("~/components/.client/ImageViewer/components/ImageViewer").then((module) => ({
@@ -243,6 +243,11 @@ export default function ObjectsRoute() {
     (state) => state.connections[connectionId]?.provider?.region,
   );
   const wrapLoadFetch = useCachedSignedFetchFactory();
+  const signedFetch = useSignedFetch(connectionId, signingRegion);
+  const wrappedSignedFetch = useMemo(
+    () => (wrapLoadFetch ? wrapLoadFetch(signedFetch) : signedFetch),
+    [wrapLoadFetch, signedFetch],
+  );
 
   useEffect(() => {
     if (notification) {
@@ -279,11 +284,6 @@ export default function ObjectsRoute() {
     const category = isStoreDirectory ? "image" : getFileCategory(resourceId);
 
     if (category === "text" || category === "markdown") {
-      const signedFetch = createSignedFetch(
-        liveCredentials(connectionId),
-        signingRegion,
-        connectionId,
-      );
       return (
         <ClientOnly>
           <Suspense fallback={<LoaderView label="Loading editor…" />}>
@@ -304,12 +304,6 @@ export default function ObjectsRoute() {
     }
 
     if (category === "interactive-html") {
-      const signedFetch = createSignedFetch(
-        liveCredentials(connectionId),
-        signingRegion,
-        connectionId,
-      );
-
       return (
         <ClientOnly>
           <Suspense fallback={<LoaderView label="Loading report…" />}>
@@ -320,12 +314,6 @@ export default function ObjectsRoute() {
     }
 
     if (category === "document") {
-      const signedFetch = createSignedFetch(
-        liveCredentials(connectionId),
-        signingRegion,
-        connectionId,
-      );
-
       return (
         <ClientOnly>
           <Suspense fallback={<LoaderView label="Loading viewer…" />}>
@@ -336,13 +324,6 @@ export default function ObjectsRoute() {
     }
 
     if (category === "archive") {
-      const signedFetch = createSignedFetch(
-        liveCredentials(connectionId),
-        signingRegion,
-        connectionId,
-      );
-      const wrappedSignedFetch = wrapLoadFetch ? wrapLoadFetch(signedFetch) : signedFetch;
-
       return (
         <ClientOnly>
           <Suspense fallback={<LoaderView label="Loading archive…" />}>
@@ -353,12 +334,6 @@ export default function ObjectsRoute() {
     }
 
     if (category === "image") {
-      const signedFetch = createSignedFetch(
-        liveCredentials(connectionId),
-        signingRegion,
-        connectionId,
-      );
-
       return (
         <ClientOnly>
           <Suspense fallback={<LoaderView label="Loading viewer…" />}>
