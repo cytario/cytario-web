@@ -149,8 +149,10 @@ describe("OverlaysLayer", () => {
   });
 
   test("a live panel keeps the viewport tile grid, a static frame queries once", () => {
-    expect(buildLayer({ frameQuery: false }).props.TilesetClass).toBeUndefined();
-    expect(buildLayer({ frameQuery: true }).props.TilesetClass).toBe(SingleFrameTileset);
+    expect(buildLayer({ frameDensity: null }).props.TilesetClass).toBeUndefined();
+    expect(buildLayer({ frameDensity: { span: 4096 } }).props.TilesetClass).toBe(
+      SingleFrameTileset,
+    );
   });
 
   test("the frame query is keyed on the frame rectangle, not the tile index", async () => {
@@ -182,7 +184,6 @@ describe("OverlaysLayer", () => {
       loadTile: vi.fn(),
       finishTile: vi.fn(),
       showToast,
-      frameQuery: true,
       frameDensity: { span: 4096 },
     }) as unknown as { props: { getTileData: (t: unknown) => Promise<unknown> } };
 
@@ -198,7 +199,7 @@ describe("OverlaysLayer", () => {
         { z: -4, x: 0, y: 0 },
         ["marker_positive_CD3"],
         null,
-        [0, 0, 3000, 2000],
+        [0, 0, 4096, 4096],
         { span: 4096 },
       ],
     ]);
@@ -338,8 +339,37 @@ describe("OverlaysLayer", () => {
     expect(subLayers).toHaveLength(2);
   });
 
+  test("a live tile with only some geometry still draws one polygon run", () => {
+    const layer = buildLayer();
+    const renderSubLayers = layer.props.renderSubLayers as (
+      props: Record<string, unknown>,
+    ) => unknown;
+
+    // A live tile is one bucket: its row count decides, not nulls in geom.
+    const arrowTable = tableFromArrays({
+      id: [1, 2, 3],
+      x: [1.5, 2.5, 3.5],
+      y: [1.5, 2.5, 3.5],
+      marker_bitmask: [1, 1, 1],
+      geom: vectorFromArray(
+        [new Uint8Array([1]), null, new Uint8Array([2])],
+        new Binary(),
+      ) as never,
+    });
+
+    const subLayers = renderSubLayers({
+      id: "tile-1",
+      data: arrowTable,
+      tile: { index: { z: -4, x: 0, y: 0 } },
+    }) as unknown[];
+
+    expect(Array.isArray(subLayers)).toBe(true);
+    expect(subLayers).toHaveLength(2);
+    expect(subLayers.some((layer) => layer instanceof AdditiveScatterplotLayer)).toBe(false);
+  });
+
   test("a frame renders polygon and centroid runs from one table, per bucket", () => {
-    const layer = buildLayer({ frameQuery: true });
+    const layer = buildLayer({ frameDensity: { span: 4096 } });
     const renderSubLayers = layer.props.renderSubLayers as (
       props: Record<string, unknown>,
     ) => unknown;

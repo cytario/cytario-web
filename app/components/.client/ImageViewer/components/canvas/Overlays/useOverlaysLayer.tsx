@@ -16,19 +16,19 @@ import {
   type RGBA,
 } from "../../../state/store/types";
 import { useTilesLoading } from "../../../utils/useTilesLoading";
-import { screenTileSpan } from "~/utils/db/getTileBoundingBox";
+import { type FrameDensity } from "~/utils/db/getGeomQuery";
 import { DEFAULT_OVERLAYS_FILL_OPACITY } from "~/utils/overlayDefaults";
 
 /** Creates the overlay marker layers for one image panel. */
-export const useOverlaysLayers = (imagePanelId: number, frameQuery = false): CytarioLayerResult => {
+export const useOverlaysLayers = (
+  imagePanelId: number,
+  frameDensity: FrameDensity | null = null,
+): CytarioLayerResult => {
   const { toast } = useToast();
   const metadata = useViewerStore(select.metadata);
   const minZoom = useViewerStore(select.minZoom);
   const maxZoom = useViewerStore(select.maxZoom);
   const layersState = useViewerStore(layersStateForPanel(imagePanelId));
-  // Only the capture's static frame needs the on-screen tile grid; subscribing
-  // the live panel to zoom would rebuild its layers on every zoom step.
-  const frameZoom = useViewerStore((state) => (frameQuery ? select.currentZoom(state) : null));
   const setIsOverlaysLoading = useViewerStore(select.setIsOverlaysLoading);
   const { loadTile, finishTile } = useTilesLoading(imagePanelId, setIsOverlaysLoading);
 
@@ -39,10 +39,6 @@ export const useOverlaysLayers = (imagePanelId: number, frameQuery = false): Cyt
   const showCellOutline = layersState?.showCellOutline ?? true;
 
   const overlayState = layersState?.overlays ?? null;
-  const frameDensity = useMemo(
-    () => (frameZoom === null ? null : { span: screenTileSpan(frameZoom, minZoom, maxZoom) }),
-    [frameZoom, minZoom, maxZoom],
-  );
 
   const overlaysLayers = useMemo(() => {
     if (!overlayState) return [];
@@ -67,7 +63,6 @@ export const useOverlaysLayers = (imagePanelId: number, frameQuery = false): Cyt
         strokeOpacity: showCellOutline ? 1 : 0,
         loadTile,
         finishTile,
-        frameQuery,
         frameDensity,
         showToast: toast,
       });
@@ -80,7 +75,6 @@ export const useOverlaysLayers = (imagePanelId: number, frameQuery = false): Cyt
     maxZoom,
     fillOpacity,
     showCellOutline,
-    frameQuery,
     frameDensity,
     loadTile,
     finishTile,

@@ -130,6 +130,7 @@ const renderDeck = (imagePanelId = 0) => {
       viewState={viewState}
       width={320}
       height={240}
+      overlayTileSpan={8192}
       onSettled={onSettled}
       onFailed={onFailed}
     />,

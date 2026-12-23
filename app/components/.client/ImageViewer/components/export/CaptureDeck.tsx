@@ -18,6 +18,8 @@ export interface CaptureDeckProps {
   /** Output px per viewer CSS px: pixel-sized marks (annotation outlines,
    *  point radii) are drawn this much larger so they read as in the viewer. */
   pixelScale?: number;
+  /** The on-screen overlay tile grid's level-0 span at the captured zoom. */
+  overlayTileSpan: number;
   /** Called once the framed extent has rendered with no failed tiles. */
   onSettled: (canvas: HTMLCanvasElement) => void;
   /** Called when the framed extent cannot render — nothing was selected, or a
@@ -133,6 +135,7 @@ export const CaptureDeck = ({
   width,
   height,
   pixelScale = 1,
+  overlayTileSpan,
   onSettled,
   onFailed,
   excludeAnnotationId = null,
@@ -155,13 +158,15 @@ export const CaptureDeck = ({
     [],
   );
 
+  const frameDensity = useMemo(() => ({ span: overlayTileSpan }), [overlayTileSpan]);
+
   // The framed view never moves, so waiting for it to settle only delays the capture;
   // the overlay layers likewise fetch the whole frame in one query rather than per tile.
   const {
     layers: viewerLayers,
     effects,
     layerFilter,
-  } = useViewerLayers(imagePanelId, false, excludeAnnotationId, observer, 0, true);
+  } = useViewerLayers(imagePanelId, false, excludeAnnotationId, observer, 0, frameDensity);
   const layers = useMemo(
     () =>
       pixelScale === 1

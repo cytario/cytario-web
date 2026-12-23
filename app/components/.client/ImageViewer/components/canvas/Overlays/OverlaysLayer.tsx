@@ -13,6 +13,7 @@ import { SingleFrameTileset, frameBoundsOf } from "./SingleFrameTileset";
 import { type CellMarker, type OverlayConfig } from "../../../state/store/types";
 import { OVERLAY_CACHE_NS, getCachedTile } from "../../../utils/sharedTileCache";
 import { OVERLAY_POLYGON_TILE_LIMIT, type FrameDensity } from "~/utils/db/getGeomQuery";
+import { snapToTileGrid } from "~/utils/db/getTileBoundingBox";
 import { overlayConfigHash } from "~/utils/db/overlayConfig";
 import { shouldReportOverlayError } from "~/utils/db/overlayErrorOnce";
 
@@ -35,12 +36,8 @@ interface OverlaysLayerProps {
   strokeOpacity: number;
   loadTile: (id: string) => void;
   finishTile: (id: string) => void;
-  /** Fetch the overlay once for the whole rendered frame instead of per screen
-   *  tile — a static surface (the capture deck) never pans, so a tile grid
-   *  would only multiply full scans of the parquet. */
-  frameQuery?: boolean;
-  /** The on-screen tile grid the frame's rows are bucketed into, so the polygon
-   *  cap is judged per tile as the viewer drew it. */
+  /** Set for the capture's static frame: fetch the whole frame in one query and
+   *  judge polygon density per on-screen tile. Null for live screen tiles. */
   frameDensity?: FrameDensity | null;
   /** Bound at the React call site (useToast) — deck layers live outside the tree. */
   showToast?: (toast: Omit<ToastData, "id">) => void;
@@ -65,10 +62,17 @@ interface RenderContext {
   enabledMarkers: string[];
 }
 
+interface PolygonRenderContext {
+  arrowTable: Table;
+  numRows: number;
+  props: SubLayersProps;
+  markerProps: MarkerProps;
+  fileMarkers: Record<string, CellMarker>;
+  enabledMarkers: string[];
+}
+
 /** Contiguous runs of rows that draw as polygons (geometry present) or as
- *  centroids (geometry null). A frame query orders its rows by the on-screen
- *  tile grid and nulls the geometry of each bucket past the polygon cap, so a
- *  run is one bucket's rows — the same regions the viewer drew. */
+ *  centroids (geometry null); a frame query orders its rows by bucket. */
 interface GeomRun {
   table: Table;
   start: number;
@@ -83,12 +87,18 @@ const geomRuns = (arrowTable: Table, perBucket: boolean): GeomRun[] => {
   if (!geomCol) {
     return [{ table: arrowTable, start: 0, end: numRows, hasGeometry: false, suffix: "" }];
   }
-  // A live tile is one bucket already: its own row count decides. A frame query
-  // carries the bucket's verdict in the geometry column instead.
-  if (!perBucket && numRows > OVERLAY_POLYGON_TILE_LIMIT) {
-    return [{ table: arrowTable, start: 0, end: numRows, hasGeometry: false, suffix: "" }];
+  // A live tile is one bucket already: its row count alone decides, as before.
+  if (!perBucket) {
+    return [
+      {
+        table: arrowTable,
+        start: 0,
+        end: numRows,
+        hasGeometry: numRows <= OVERLAY_POLYGON_TILE_LIMIT,
+        suffix: "",
+      },
+    ];
   }
-  // The whole table usually draws one way; skip the per-row walk then.
   if (geomCol.nullCount === 0) {
     return [{ table: arrowTable, start: 0, end: numRows, hasGeometry: true, suffix: "" }];
   }
@@ -168,7 +178,7 @@ const buildMarkerMasks = (
 };
 
 const renderPolygonSubLayers = (
-  { arrowTable, numRows, props, markerProps, fileMarkers, enabledMarkers }: RenderContext,
+  { arrowTable, numRows, props, markerProps, fileMarkers, enabledMarkers }: PolygonRenderContext,
   strokeOpacity: number,
 ) => {
   const markerMasks = buildMarkerMasks(arrowTable, numRows, fileMarkers, enabledMarkers);
@@ -274,10 +284,10 @@ export const OverlaysLayer = ({
   strokeOpacity,
   loadTile,
   finishTile,
-  frameQuery = false,
   frameDensity = null,
   showToast,
 }: OverlaysLayerProps) => {
+  const frameQuery = frameDensity !== null;
   // Config participates in cache/error identity: reconfiguring must invalidate cached
   // tiles and re-arm the one-shot error toast.
   const configHash = overlayConfigHash(overlayConfig);
@@ -294,8 +304,12 @@ export const OverlaysLayer = ({
       const allMarkerKeys = Object.keys(fileMarkers);
       // A frame query covers the whole rendered rectangle, so its result must
       // never be served for a screen tile at the same index.
-      const bounds = frameQuery ? frameBoundsOf(bbox) : null;
-      const span = bounds ? (frameDensity?.span ?? null) : null;
+      const frameBounds = frameDensity === null ? null : frameBoundsOf(bbox);
+      const span = frameDensity === null || frameBounds === null ? null : frameDensity.span;
+      // The query predicates are centroid-in-rectangle: query the frame's whole
+      // edge tiles, or their partly visible cells drop out and their density
+      // reads low against the tiles the viewer drew.
+      const bounds = frameBounds && span !== null ? snapToTileGrid(frameBounds, span) : frameBounds;
       const scope = bounds
         ? `frame:${bounds.join(",")}:${span ?? "dense"}`
         : `${index.z}-${index.x}-${index.y}`;
@@ -422,10 +436,7 @@ export const OverlaysLayer = ({
             {
               arrowTable: run.table,
               numRows: run.end - run.start,
-              positionsFlat,
               props: runProps,
-              pointRadius,
-              pointRadiusMin,
               markerProps,
               fileMarkers,
               enabledMarkers,

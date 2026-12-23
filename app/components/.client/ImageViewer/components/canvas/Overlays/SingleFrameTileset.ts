@@ -1,13 +1,8 @@
 import type { Viewport } from "@deck.gl/core";
 import { _Tileset2D } from "@deck.gl/geo-layers";
 
-/**
- * A tileset that always selects exactly one tile, covering the whole viewport.
- *
- * A static surface (the capture deck) never pans or zooms, so a viewport-shaped
- * tile grid buys nothing and costs a full scan of the overlay parquet per tile.
- * One tile means one query for the whole rendered frame.
- */
+/** One tile covering the whole viewport: a static surface never pans, and a
+ *  tile grid would only multiply full scans of the parquet. */
 export class SingleFrameTileset extends _Tileset2D {
   private frameBounds: [number, number, number, number] = [0, 0, 0, 0];
 
@@ -22,6 +17,12 @@ export class SingleFrameTileset extends _Tileset2D {
     const indices = super.getTileIndices(opts);
     if (indices.length === 0) return indices;
     return [{ x: 0, y: 0, z: indices[0].z }];
+  }
+
+  /** Keyed on the frame: deck reuses a cached tile's metadata (the bbox), so a
+   *  new frame at the same zoom would otherwise query the previous rectangle. */
+  getTileId(index: Parameters<_Tileset2D["getTileId"]>[0]) {
+    return `${index.z}-${this.frameBounds.join(",")}`;
   }
 
   /** The frame is the whole world: culling must never drop the one tile. */

@@ -162,6 +162,18 @@ describe("planExport", () => {
     expect(plan.viewState.target).toEqual([350, 600]);
   });
 
+  test("the plan carries the on-screen overlay tile span at the captured zoom", () => {
+    const store = seedStore();
+
+    // Zoom 0 tiles at z=0: a 256 px tile covers 512 level-0 px.
+    expect(planExport({ store, preset: QUICK_SHARE, limits: LIMITS }).overlayTileSpan).toBe(512);
+
+    store.setState((state) => {
+      state.viewStateActive!.zoom = 1;
+    });
+    expect(planExport({ store, preset: QUICK_SHARE, limits: LIMITS }).overlayTileSpan).toBe(256);
+  });
+
   test("an unknown region fails the plan", () => {
     expect(() =>
       planExport({ store: seedStore(), preset: QUICK_SHARE, regionFeatureId: "missing" }),
