@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import {
   CENTRAL_DIRECTORY_CAP_BYTES,
   CorruptArchiveError,
+  MemberTooLargeError,
   extractZipMember,
   readZipIndex,
   type ZipMember,
@@ -165,6 +166,39 @@ function asZip64(entries: RawEntry[], sizeBeyond32Bits: number) {
       uint64Bytes(100),
     ]),
   }));
+}
+
+/**
+ * A real, valid deflate member whose central-directory entry lies about its
+ * uncompressed size. The compressed bytes genuinely expand to
+ * `realUncompressed`; the directory row claims `declaredUncompressed` — the
+ * shape of a zip bomb that slips past a declared-size pre-check.
+ */
+function buildLyingArchive(
+  name: string,
+  realUncompressed: number,
+  declaredUncompressed: number,
+): Uint8Array {
+  const payload = new Uint8Array(realUncompressed);
+  for (let index = 0; index < payload.length; index += 4096) payload[index] = index & 0xff;
+
+  const real = zipSync({ [name]: payload }, { level: 9, mtime: new Date("2026-01-01T00:00:00Z") });
+  const archive = new Uint8Array(real);
+
+  // Patch the central-directory entry's uncompressed-size field (offset 24).
+  const view = new DataView(archive.buffer);
+  for (let offset = 0; offset + 46 <= archive.length; offset += 1) {
+    if (view.getUint32(offset, true) !== 0x02014b50) continue;
+    view.setUint32(offset + 24, declaredUncompressed, true);
+    // The local header carries the same field (offset 22); patch it too so no
+    // reader could disagree with the directory row.
+    const localOffset = view.getUint32(offset + 42, true);
+    if (localOffset + 30 <= archive.length && view.getUint32(localOffset, true) === 0x04034b50) {
+      view.setUint32(localOffset + 22, declaredUncompressed, true);
+    }
+    return archive;
+  }
+  throw new Error("buildLyingArchive: no central-directory entry found");
 }
 
 describe("readZipIndex", () => {
@@ -389,25 +423,97 @@ describe("extractZipMember", () => {
     ).rejects.toThrow(CorruptArchiveError);
   });
 
-  test("refuses members over the extraction cap even when the metadata lies", async () => {
-    // A real zip bomb: small compressed input, huge inflated output. The
-    // cap must bind on the inflated result, not the declared size.
-    const compressedPayload = strToU8("0".repeat(64));
-    const bomb = zipSync(
-      { "uncompressed.bin": [compressedPayload, { level: 9 }] },
-      { mtime: new Date("2026-01-01T00:00:00Z") },
+  test("inflates a member whose declared size is honest", async () => {
+    const payload = new Uint8Array(256 * 1024);
+    payload.fill(7);
+    const archive = zipSync(
+      { "honest.bin": payload },
+      { level: 9, mtime: new Date("2026-01-01T00:00:00Z") },
     );
-    const { signedFetch } = makeBucket(bomb);
-    const index = await readZipIndex(signedFetch, "https://s3/Data.zip", bomb.length);
-    const member = locate(index, "uncompressed.bin");
+    const { signedFetch } = makeBucket(archive);
+    const index = await readZipIndex(signedFetch, "https://s3/Data.zip", archive.length);
+    const member = locate(index, "honest.bin");
 
-    const honestCap = member.uncompressedSize; // declare a cap below the real size
+    const blob = await extractZipMember(signedFetch, "https://s3/Data.zip", member, {
+      maxUncompressed: 1024 * 1024,
+      fileSize: archive.length,
+    });
+    expect(blob.size).toBe(payload.length);
+  });
+
+  test("aborts a lying zip bomb on the inflated stream, not the declared size", async () => {
+    // A real 1 MB member (compresses to ~1 KB) whose central directory lies:
+    // it claims 100 uncompressed bytes, so the declared-size pre-check passes
+    // and only the in-flight cap can stop the expansion.
+    const declaredSize = 100;
+    const archive = buildLyingArchive("bomb.bin", 1024 * 1024, declaredSize);
+    const { signedFetch } = makeBucket(archive);
+    const index = await readZipIndex(signedFetch, "https://s3/Data.zip", archive.length);
+    const member = locate(index, "bomb.bin");
+    expect(member.uncompressedSize).toBe(declaredSize);
+
+    const error = await extractZipMember(signedFetch, "https://s3/Data.zip", member, {
+      maxUncompressed: 64 * 1024,
+      fileSize: archive.length,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(MemberTooLargeError);
+    // The abort lands just past the 64 KB cap, not at the full 1 MB
+    // expansion a post-hoc check would report.
+    expect((error as Error).message).toContain("KB and exceeds the 64.0 KB");
+  });
+
+  test("rejects a lying member whose real expansion does not match the declared size", async () => {
+    // With a cap far above the real expansion the member inflates fully and
+    // then fails the declared-size check — the cap never lets garbage through.
+    const archive = buildLyingArchive("mismatch.bin", 64 * 1024, 100);
+    const { signedFetch } = makeBucket(archive);
+    const index = await readZipIndex(signedFetch, "https://s3/Data.zip", archive.length);
+    const member = locate(index, "mismatch.bin");
+
     await expect(
       extractZipMember(signedFetch, "https://s3/Data.zip", member, {
-        maxUncompressed: Math.floor(honestCap / 2),
-        fileSize: bomb.length,
+        maxUncompressed: 1024 * 1024,
+        fileSize: archive.length,
       }),
-    ).rejects.toThrow(/preview limit/);
+    ).rejects.toThrow(/does not match the central directory/);
+  });
+
+  test("a member that declares content with no compressed bytes is corrupt, not empty", async () => {
+    const member: ZipMember = {
+      name: "liar.txt",
+      compressedSize: 0,
+      uncompressedSize: 1024,
+      localHeaderOffset: 0,
+      compressionMethod: 8,
+      crc32: 0,
+      encrypted: false,
+      dataDescriptor: false,
+      directory: false,
+    };
+    await expect(
+      extractZipMember(vi.fn() as unknown as SignedFetch, "https://s3/Data.zip", member),
+    ).rejects.toThrow(/declares content with no data/);
+  });
+
+  test("a genuinely empty member extracts to an empty blob", async () => {
+    const member: ZipMember = {
+      name: "empty.txt",
+      compressedSize: 0,
+      uncompressedSize: 0,
+      localHeaderOffset: 0,
+      compressionMethod: 8,
+      crc32: 0,
+      encrypted: false,
+      dataDescriptor: false,
+      directory: false,
+    };
+    const blob = await extractZipMember(
+      vi.fn() as unknown as SignedFetch,
+      "https://s3/Data.zip",
+      member,
+    );
+    expect(blob.size).toBe(0);
   });
 
   test("refuses a member whose declared data runs past the archive end", async () => {

@@ -339,6 +339,15 @@ export async function extractZipMember(
     throw new Error(`Unsupported compression method ${member.compressionMethod}`);
   }
 
+  if (member.compressedSize === 0) {
+    // A member with no compressed bytes can only hold content it stores
+    // verbatim; anything else claims data it cannot have.
+    if (member.uncompressedSize > 0) {
+      throw new CorruptArchiveError("Corrupt archive (member declares content with no data)");
+    }
+    return new Blob([]);
+  }
+
   const fileSize = options.fileSize;
   if (fileSize !== undefined) {
     // All sizes and offsets come from attacker-controlled metadata; bound
@@ -352,15 +361,6 @@ export async function extractZipMember(
       throw new CorruptArchiveError("Corrupt archive (member data runs past end of file)");
     }
   }
-  if (
-    member.compressionMethod === 8 &&
-    member.uncompressedSize > 0 &&
-    member.compressedSize === 0
-  ) {
-    throw new CorruptArchiveError("Corrupt archive (compressed member has no data)");
-  }
-
-  if (member.compressedSize === 0) return new Blob([]);
 
   const headerEnd = member.localHeaderOffset + 29;
   const headerBytes = await fetchRange(
@@ -419,25 +419,78 @@ function verifyStoredMember(compressed: ArrayBuffer, member: ZipMember): Blob {
   return new Blob([compressed]);
 }
 
-/** fflate re-allocates its output buffer freely, so the cap is enforced here. */
+/**
+ * Inflate a deflate payload, enforcing the preview cap as the stream expands.
+ *
+ * `inflate`/`inflateSync` return only after the whole payload is expanded, so
+ * a lying central directory (a tiny compressed member claiming a tiny size
+ * while expanding to gigabytes) would allocate unbounded before any post-hoc
+ * check. Driving fflate's streaming `Inflate` lets the cap abort mid-stream.
+ */
 async function inflateMember(
   compressed: ArrayBuffer,
   maxUncompressed: number,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const { inflate } = await import("fflate");
+  const { Inflate } = await import("fflate");
   const bytes = new Uint8Array(compressed);
+
   return new Promise((resolve, reject) => {
-    inflate(bytes, (error, result) => {
-      if (error) {
+    // DEFLATE cannot expand beyond ~1032:1, so a chunk whose worst case would
+    // already break the cap cannot contribute to a valid member.
+    const MAX_DEFLATE_RATIO = 1032;
+    const FEED_CHUNK_BYTES = 64 * 1024;
+
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let settled = false;
+
+    const finish = () => {
+      const combined = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return combined as Uint8Array<ArrayBuffer>;
+    };
+
+    const stream = new Inflate((chunk, final) => {
+      if (settled) return;
+      if (total + chunk.length > maxUncompressed) {
+        settled = true;
+        reject(new MemberTooLargeError(total + chunk.length, maxUncompressed));
+        return;
+      }
+      total += chunk.length;
+      chunks.push(chunk);
+      if (final) {
+        settled = true;
+        resolve(finish());
+      }
+    });
+
+    let offset = 0;
+    while (offset < bytes.length && !settled) {
+      const remaining = Math.max(0, maxUncompressed - total);
+      const budget = Math.max(1, Math.floor(remaining / MAX_DEFLATE_RATIO));
+      const step = Math.min(FEED_CHUNK_BYTES, budget);
+      const end = Math.min(offset + step, bytes.length);
+      try {
+        stream.push(bytes.subarray(offset, end), end >= bytes.length);
+      } catch {
+        settled = true;
         reject(new CorruptArchiveError("Corrupt archive (member failed to inflate)"));
         return;
       }
-      if (result.length > maxUncompressed) {
-        reject(new MemberTooLargeError(result.length, maxUncompressed));
-        return;
-      }
-      resolve(result as Uint8Array<ArrayBuffer>);
-    });
+      offset = end;
+    }
+
+    if (!settled) {
+      settled = true;
+      // The compressed bytes ran out before fflate saw the end-of-stream
+      // marker — a truncated or lying member.
+      reject(new CorruptArchiveError("Corrupt archive (member failed to inflate)"));
+    }
   });
 }
 
