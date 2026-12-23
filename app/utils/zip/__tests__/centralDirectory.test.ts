@@ -201,6 +201,46 @@ function buildLyingArchive(
   throw new Error("buildLyingArchive: no central-directory entry found");
 }
 
+/**
+ * A real archive in the streaming (bit 3) shape: the local header's CRC and
+ * sizes are zero, a data descriptor follows the member's bytes, and only the
+ * central directory carries the real values. This is what `zip` emits when it
+ * writes to a non-seekable sink (stdout, a pipe).
+ */
+function buildStreamingArchive(name: string, content: string): Uint8Array {
+  const written = zipSync(
+    { [name]: strToU8(content) },
+    { level: 6, mtime: new Date("2026-01-01T00:00:00Z") },
+  );
+  const archive = new Uint8Array(written);
+  const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength);
+  const eocdOffset = archive.length - 22;
+  if (view.getUint32(eocdOffset, true) !== 0x06054b50) throw new Error("expected EOCD at the tail");
+  const directoryOffset = view.getUint32(eocdOffset + 16, true);
+
+  // Local header: bit 3 set, CRC and sizes zeroed; the directory keeps the truth.
+  view.setUint16(6, view.getUint16(6, true) | 0b1000, true);
+  view.setUint32(14, 0, true);
+  view.setUint32(18, 0, true);
+  view.setUint32(22, 0, true);
+  view.setUint16(directoryOffset + 8, view.getUint16(directoryOffset + 8, true) | 0b1000, true);
+
+  const descriptor = new Uint8Array(16);
+  new DataView(descriptor.buffer).setUint32(0, 0x08074b50, true);
+  descriptor.set(archive.subarray(directoryOffset + 16, directoryOffset + 28), 4);
+
+  const out = new Uint8Array(archive.length + descriptor.length);
+  out.set(archive.subarray(0, directoryOffset), 0);
+  out.set(descriptor, directoryOffset);
+  out.set(archive.subarray(directoryOffset), directoryOffset + descriptor.length);
+  new DataView(out.buffer).setUint32(
+    out.length - 22 + 16,
+    directoryOffset + descriptor.length,
+    true,
+  );
+  return out;
+}
+
 describe("readZipIndex", () => {
   test("lists a plain archive's members in 2 ranged requests", async () => {
     const archive = plainArchive();
@@ -280,12 +320,87 @@ describe("readZipIndex", () => {
     });
   });
 
-  test("reports an unbrowsable archive for data-descriptor (streaming) entries", async () => {
-    const entries = [{ name: "streamed.bin", flags: 0b1000 }];
-    const archive = archiveFromEntries(entries);
+  test("lists a data-descriptor (bit 3) archive and extracts its member", async () => {
+    const archive = buildStreamingArchive("streamed.txt", "streamed body\n");
     const { signedFetch } = makeBucket(archive);
+    // The local header really is zeroed: only the directory knows the sizes.
+    expect(new DataView(archive.buffer, archive.byteOffset).getUint32(18, true)).toBe(0);
+
     const index = await readZipIndex(signedFetch, "https://s3/Data.zip", archive.length);
-    expect(index).toMatchObject({ status: "unbrowsable", reason: "data-descriptor" });
+    expect(index).toMatchObject({ status: "ok", truncated: false });
+    if (index.status !== "ok") return;
+    const member = index.members[0]!;
+    expect(member.name).toBe("streamed.txt");
+    expect(member.dataDescriptor).toBe(true);
+
+    const blob = await extractZipMember(signedFetch, "https://s3/Data.zip", member, {
+      fileSize: archive.length,
+    });
+    expect(await blob.text()).toBe("streamed body\n");
+  });
+
+  test("reports a corrupt archive when the directory ends before its declared entry count", async () => {
+    // The EOCD claims three entries; the directory slice holds one, uncapped.
+    const entries = [{ name: "a.txt", flags: 0 }];
+    const archive = archiveFromEntries(entries);
+    const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength);
+    view.setUint16(archive.length - 22 + 10, 3, true); // EOCD entry count
+    const { signedFetch } = makeBucket(archive);
+
+    const index = await readZipIndex(signedFetch, "https://s3/Data.zip", archive.length);
+    expect(index).toMatchObject({
+      status: "error",
+      message: expect.stringContaining("Corrupt archive"),
+    });
+  });
+
+  test("reports a corrupt archive when a directory row has a bad signature", async () => {
+    const entries = [
+      { name: "a.txt", flags: 0 },
+      { name: "b.txt", flags: 0 },
+    ];
+    const archive = archiveFromEntries(entries);
+    const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength);
+    // Clobber the second row's signature, then declare a slice that covers both.
+    const firstSize = 46 + "a.txt".length;
+    view.setUint32(64 + firstSize, 0, true);
+    const { signedFetch } = makeBucket(archive);
+
+    const index = await readZipIndex(signedFetch, "https://s3/Data.zip", archive.length);
+    expect(index).toMatchObject({
+      status: "error",
+      message: expect.stringContaining("Corrupt archive"),
+    });
+  });
+
+  test("reports a corrupt archive for a ZIP64 entry field beyond 2^53", async () => {
+    const entries = asZip64([{ name: "huge.bin", flags: 0 }], 2 ** 53);
+    const archive = archiveFromEntries(entries, { zip64: true });
+    const { signedFetch } = makeBucket(archive);
+
+    const index = await readZipIndex(signedFetch, "https://s3/Data.zip", archive.length);
+    expect(index).toMatchObject({
+      status: "error",
+      message: expect.stringContaining("Corrupt archive"),
+    });
+  });
+
+  test("rejects a ZIP64 locator pointing past the end of the file", async () => {
+    const entries = [{ name: "a.txt", flags: 0 }];
+    const archive = archiveFromEntries(entries, { zip64: true });
+    const locatorOffset = archive.length - 22 - 20;
+    new DataView(archive.buffer, archive.byteOffset).setBigUint64(
+      locatorOffset + 8,
+      BigInt(archive.length - 10),
+      true,
+    );
+    const { signedFetch, ranges } = makeBucket(archive);
+
+    await expect(readZipIndex(signedFetch, "https://s3/Data.zip", archive.length)).rejects.toThrow(
+      /beyond end of file/,
+    );
+    // The tail probe is the only read: no fetch is issued for the bad offset.
+    expect(ranges).toHaveLength(1);
   });
 
   test("reports an unbrowsable archive for encrypted entries", async () => {
@@ -396,7 +511,9 @@ describe("extractZipMember", () => {
       directory: false,
     };
     await expect(
-      extractZipMember(vi.fn() as unknown as SignedFetch, "https://s3/Data.zip", member),
+      extractZipMember(vi.fn() as unknown as SignedFetch, "https://s3/Data.zip", member, {
+        fileSize: 1024,
+      }),
     ).rejects.toThrow(/Unsupported compression method/);
   });
 
@@ -492,7 +609,9 @@ describe("extractZipMember", () => {
       directory: false,
     };
     await expect(
-      extractZipMember(vi.fn() as unknown as SignedFetch, "https://s3/Data.zip", member),
+      extractZipMember(vi.fn() as unknown as SignedFetch, "https://s3/Data.zip", member, {
+        fileSize: 1024,
+      }),
     ).rejects.toThrow(/declares content with no data/);
   });
 
@@ -512,6 +631,7 @@ describe("extractZipMember", () => {
       vi.fn() as unknown as SignedFetch,
       "https://s3/Data.zip",
       member,
+      { fileSize: 1024 },
     );
     expect(blob.size).toBe(0);
   });

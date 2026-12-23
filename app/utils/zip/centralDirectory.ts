@@ -61,13 +61,11 @@ export interface ZipMember {
 
 export type ZipIndex =
   | { status: "ok"; members: ZipMember[]; truncated: boolean }
-  | { status: "unbrowsable"; reason: "encrypted" | "data-descriptor" }
+  | { status: "unbrowsable"; reason: "encrypted" }
   | { status: "error"; message: string };
 
 export interface ZipFetchOptions {
   signal?: AbortSignal;
-  /** Known object size; every range is clamped against it. */
-  fileSize?: number;
 }
 
 async function fetchRange(
@@ -129,7 +127,7 @@ function parseEocd(view: DataView, eocdOffset: number, fileSize: number): EocdRe
   }
 
   const zip64EocdOffset = readUint64(view, locatorOffset + 8);
-  if (Number.isNaN(zip64EocdOffset) || zip64EocdOffset > fileSize) {
+  if (Number.isNaN(zip64EocdOffset) || zip64EocdOffset + 56 > fileSize) {
     throw new Error("ZIP64 EOCD offset beyond end of file");
   }
   return { entryCount, directoryOffset, directorySize, zip64EocdOffset };
@@ -163,9 +161,17 @@ async function readZip64Eocd(
 }
 
 /**
- * Parse the central-directory slice into the member index. Encrypted and
- * data-descriptor archives are closed as a whole: a partial listing that
- * silently omits entries would mislead more than it reveals.
+ * Parse the central-directory slice into the member index. Encrypted archives
+ * are closed as a whole: a partial listing that omits entries would mislead
+ * more than it reveals.
+ *
+ * Data-descriptor (bit 3) entries are ordinary members here: the local header
+ * may leave CRC and sizes zero, but the central directory always carries the
+ * real values, and this reader takes sizes/CRC from the directory.
+ *
+ * A stop caused by the 16 MB cap is a truncation; a stop caused by a bad
+ * signature, a short read on an uncapped directory, or a NaN size is a corrupt
+ * archive and surfaces as an error, never as a partial tree.
  */
 function parseCentralDirectory(
   bytes: ArrayBuffer,
@@ -176,11 +182,17 @@ function parseCentralDirectory(
   const members: ZipMember[] = [];
   let offset = 0;
   let sawEncrypted = false;
-  let sawDataDescriptor = false;
+  let corrupt = false;
 
   for (let index = 0; index < entryCount; index += 1) {
-    if (offset + 46 > view.byteLength) break;
-    if (readUint32(view, offset) !== CENTRAL_DIRECTORY_ENTRY_SIGNATURE) break;
+    if (offset + 46 > view.byteLength) {
+      corrupt = !truncated;
+      break;
+    }
+    if (readUint32(view, offset) !== CENTRAL_DIRECTORY_ENTRY_SIGNATURE) {
+      corrupt = true;
+      break;
+    }
 
     const flags = readUint16(view, offset + 8);
     const compressionMethod = readUint16(view, offset + 10);
@@ -192,7 +204,10 @@ function parseCentralDirectory(
     const rawLocalHeaderOffset = readUint32(view, offset + 42);
 
     const entryEnd = offset + 46 + nameLength + extraLength + commentLength;
-    if (entryEnd > view.byteLength) break;
+    if (entryEnd > view.byteLength) {
+      corrupt = !truncated;
+      break;
+    }
 
     const entryCrc32 = readUint32(view, offset + 16);
     const name = new TextDecoder().decode(new Uint8Array(bytes, offset + 46, nameLength));
@@ -228,10 +243,20 @@ function parseCentralDirectory(
 
     offset = entryEnd;
 
+    // A ZIP64 value beyond 2^53 reads as NaN; it is corrupt metadata, not a
+    // size to act on (and NaN would silently defeat the range comparisons).
+    if (
+      Number.isNaN(compressedSize) ||
+      Number.isNaN(uncompressedSize) ||
+      Number.isNaN(localHeaderOffset)
+    ) {
+      corrupt = true;
+      break;
+    }
+
     const encrypted = (flags & ENTRY_FLAG_ENCRYPTED) !== 0;
     const dataDescriptor = (flags & ENTRY_FLAG_DATA_DESCRIPTOR) !== 0;
     sawEncrypted ||= encrypted;
-    sawDataDescriptor ||= dataDescriptor;
 
     members.push({
       name,
@@ -246,8 +271,9 @@ function parseCentralDirectory(
     });
   }
 
+  if (corrupt)
+    return { status: "error", message: "Corrupt archive (unparseable central directory)" };
   if (sawEncrypted) return { status: "unbrowsable", reason: "encrypted" };
-  if (sawDataDescriptor) return { status: "unbrowsable", reason: "data-descriptor" };
 
   const indexTruncated = truncated || members.length < entryCount;
   return { status: "ok", members, truncated: indexTruncated };
@@ -281,15 +307,15 @@ export async function readZipIndex(
     record = await readZip64Eocd(signedFetch, url, record.zip64EocdOffset, record, options);
   }
 
-  if (record.directoryOffset >= fileSize) {
-    return { status: "error", message: "Corrupt archive (central directory offset out of bounds)" };
-  }
   if (
     Number.isNaN(record.directoryOffset) ||
     Number.isNaN(record.directorySize) ||
     Number.isNaN(record.entryCount)
   ) {
     return { status: "error", message: "Corrupt archive (ZIP64 sizes beyond 2^53)" };
+  }
+  if (record.directoryOffset >= fileSize) {
+    return { status: "error", message: "Corrupt archive (central directory offset out of bounds)" };
   }
 
   if (record.directorySize === 0) {
@@ -318,6 +344,8 @@ export async function readZipIndex(
 }
 
 export interface ZipExtractOptions extends ZipFetchOptions {
+  /** Object size; every range is clamped against it before a fetch is issued. */
+  fileSize: number;
   /** The inflated member must not exceed this many bytes. */
   maxUncompressed?: number;
 }
@@ -327,7 +355,7 @@ export async function extractZipMember(
   signedFetch: SignedFetch,
   url: string,
   member: ZipMember,
-  options: ZipExtractOptions = {},
+  options: ZipExtractOptions,
 ): Promise<Blob> {
   if (member.encrypted) throw new Error("Encrypted members cannot be extracted");
 
@@ -349,17 +377,15 @@ export async function extractZipMember(
   }
 
   const fileSize = options.fileSize;
-  if (fileSize !== undefined) {
-    // All sizes and offsets come from attacker-controlled metadata; bound
-    // every one against the object before issuing a fetch.
-    if (
-      Number.isNaN(member.localHeaderOffset) ||
-      Number.isNaN(member.compressedSize) ||
-      member.localHeaderOffset + 30 >= fileSize ||
-      member.localHeaderOffset + 30 + member.compressedSize > fileSize
-    ) {
-      throw new CorruptArchiveError("Corrupt archive (member data runs past end of file)");
-    }
+  // All sizes and offsets come from attacker-controlled metadata; bound every
+  // one against the object before issuing a fetch.
+  if (
+    Number.isNaN(member.localHeaderOffset) ||
+    Number.isNaN(member.compressedSize) ||
+    member.localHeaderOffset + 30 >= fileSize ||
+    member.localHeaderOffset + 30 + member.compressedSize > fileSize
+  ) {
+    throw new CorruptArchiveError("Corrupt archive (member data runs past end of file)");
   }
 
   const headerEnd = member.localHeaderOffset + 29;
@@ -377,7 +403,7 @@ export async function extractZipMember(
   const nameLength = readUint16(headerView, 26);
   const extraLength = readUint16(headerView, 28);
   const dataOffset = member.localHeaderOffset + 30 + nameLength + extraLength;
-  if (fileSize !== undefined && dataOffset + member.compressedSize > fileSize) {
+  if (dataOffset + member.compressedSize > fileSize) {
     throw new CorruptArchiveError("Corrupt archive (member data runs past end of file)");
   }
 
