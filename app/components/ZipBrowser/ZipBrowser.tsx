@@ -13,6 +13,7 @@ import { formatRegistry } from "~/components/ImageViewer/state/formatRegistry";
 import { holdLocalSource, releaseLocalSource } from "~/components/OpenLocalFile/localSourceHolder";
 import { FormattedTextView } from "~/components/TextEditor/FormattedTextView";
 import { PlainTextView } from "~/components/TextEditor/PlainTextView";
+import { ensureBuiltinFormats } from "~/lib/imageMetadata";
 import { resolveResourceId } from "~/utils/connectionsStore/selectors";
 import { getFileCategory, getFileTypeEntry } from "~/utils/fileType";
 import type { SignedFetch } from "~/utils/signedFetch";
@@ -66,6 +67,7 @@ export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
   // reload) superseded it: only the newest selection applies its result.
   const extractionSequenceRef = useRef(0);
   const reloadSequenceRef = useRef(0);
+  const extractionAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,9 +87,7 @@ export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
         if (size === null) throw new Error("Archive size is unknown");
         const result = await readZipIndex(signedFetch, httpsUrl, size, {
           signal: abortController.signal,
-          fileSize: size,
         });
-        if (result.status === "error") throw new Error(result.message);
         if (!cancelled && loadSequence === reloadSequenceRef.current) {
           setError(null);
           setSelected(null);
@@ -120,13 +120,31 @@ export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
     async (node: MemberNode) => {
       if (node.type !== "file" || !node.member) return;
       const sequence = (extractionSequenceRef.current += 1);
+      // A new selection supersedes the previous preview: drop its held image
+      // blob and abort its in-flight extraction.
+      extractionAbortRef.current?.abort();
+      const abortController = new AbortController();
+      extractionAbortRef.current = abortController;
+      releaseMemberSources(resourceId);
       setSelected(node);
       setPreview(null);
       setPreviewError(null);
 
       const category = getFileCategory(node.name);
-      const imageHandler =
-        category === "image" ? formatRegistry.resolveLocalSource(node.name) : undefined;
+      let imageHandler: ReturnType<typeof formatRegistry.resolveLocalSource>;
+      if (category === "image") {
+        // The built-in image handlers register lazily, so the resolve below
+        // sees them only once this has settled.
+        try {
+          await ensureBuiltinFormats();
+        } catch {
+          if (sequence === extractionSequenceRef.current) {
+            setPreviewError("The image viewer could not be loaded for this member.");
+          }
+          return;
+        }
+        imageHandler = formatRegistry.resolveLocalSource(node.name);
+      }
       if (category !== "text" && category !== "markdown" && !imageHandler) {
         setPreview({
           kind: "unsupported",
@@ -137,17 +155,17 @@ export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
 
       setExtracting(true);
       try {
+        if (archiveSize === null) throw new Error("Archive size is unknown");
         const { httpsUrl } = resolveResourceId(resourceId);
         const blob = await extractZipMember(signedFetch, httpsUrl, node.member, {
           maxUncompressed: MAX_MEMBER_PREVIEW_BYTES,
-          fileSize: archiveSize ?? undefined,
+          fileSize: archiveSize,
+          signal: abortController.signal,
         });
         if (sequence !== extractionSequenceRef.current) return;
 
         if (imageHandler) {
           const holdingKey = memberSourceKey(resourceId, node.path);
-          // One archive holds at most one previewed image member at a time.
-          releaseMemberSources(resourceId);
           holdLocalSource(node.name, blob, holdingKey);
           rememberHeldKey(resourceId, holdingKey);
           setPreview({ kind: "image" });
@@ -184,7 +202,10 @@ export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
 
   useEffect(() => {
     // The last archive to unmount drops its extracted member blobs.
-    return () => releaseMemberSources(resourceId);
+    return () => {
+      extractionAbortRef.current?.abort();
+      releaseMemberSources(resourceId);
+    };
   }, [resourceId]);
 
   if (error !== null) {
@@ -212,18 +233,27 @@ export const ZipBrowser = ({ resourceId, signedFetch }: ZipBrowserProps) => {
     );
   }
 
-  if (index.status !== "ok") {
-    const reason = index.status === "unbrowsable" ? index.reason : null;
+  if (index.status === "error") {
+    return (
+      <div className="flex h-full flex-col">
+        <ArchiveToolbar archiveName={archiveName} index={null} />
+        <EmptyState
+          title="Error loading archive"
+          description={index.message}
+          icon="AlertTriangle"
+          action={<Button onPress={handleRetry}>Retry</Button>}
+        />
+      </div>
+    );
+  }
+
+  if (index.status === "unbrowsable") {
     return (
       <div className="flex h-full flex-col">
         <ArchiveToolbar archiveName={archiveName} index={null} />
         <EmptyState
           title="This archive cannot be browsed."
-          description={
-            reason === "encrypted"
-              ? "Password-protected archives cannot be browsed in the browser. Use Download from the object's context menu to unpack it locally."
-              : "This archive was written as a stream, so its contents cannot be listed without downloading the whole file. Use Download from the object's context menu to unpack it locally."
-          }
+          description="Password-protected archives cannot be browsed in the browser. Use Download from the object's context menu to unpack it locally."
           icon="Lock"
         />
       </div>

@@ -4,9 +4,35 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { archiveFromEntries } from "./archiveFixture";
 import { ZipBrowser } from "../ZipBrowser";
+import type { FormatHandler } from "@cytario/plugin-api";
+import { formatRegistry } from "~/components/ImageViewer/state/formatRegistry";
+import { takeLocalSource } from "~/components/OpenLocalFile/localSourceHolder";
 import mock from "~/utils/__tests__/__mocks__";
 import { useConnectionsStore } from "~/utils/connectionsStore/useConnectionsStore";
 import type { SignedFetch } from "~/utils/signedFetch";
+
+// The built-in image handlers register lazily through this module; the stub
+// below stands in for them so the test can pin the resolve-after-register
+// ordering without pulling the viewer's WASM chunk in.
+vi.mock("~/lib/imageMetadata", () => ({
+  ensureBuiltinFormats: async () => {
+    const { formatRegistry: registry } =
+      await import("~/components/ImageViewer/state/formatRegistry");
+    const handler: FormatHandler = {
+      load: async () => {
+        throw new Error("not loaded in this test");
+      },
+      supportsLocalSource: true,
+    };
+    registry.add("cytario-web", ["ome.tif", "ome.tiff"], handler);
+  },
+}));
+
+vi.mock("../ImageMemberPreview", () => ({
+  ImageMemberPreview: ({ memberPath }: { memberPath: string }) => (
+    <div data-testid="image-preview">{memberPath}</div>
+  ),
+}));
 
 const ARCHIVE = zipSync(
   {
@@ -111,6 +137,25 @@ describe("ZipBrowser", () => {
     expect(screen.getByText(/PDF files cannot be previewed/)).toBeInTheDocument();
   });
 
+  test("extracts an image member and hands its blob to the image viewer", async () => {
+    formatRegistry.__reset();
+    const archive = zipSync(
+      { "slides/slide.ome.tif": strToU8("II*\u0000stand-in for an OME-TIFF") },
+      { level: 6, mtime: new Date("2026-01-01T00:00:00Z") },
+    );
+    render(
+      <ZipBrowser resourceId="aws-test-bucket/slides.zip" signedFetch={makeSignedFetch(archive)} />,
+    );
+
+    (await screen.findByText("slides")).click();
+    (await screen.findByText("slide.ome.tif")).click();
+
+    expect(await screen.findByTestId("image-preview")).toHaveTextContent("slides/slide.ome.tif");
+    expect(
+      takeLocalSource("slide.ome.tif", "zip:aws-test-bucket/slides.zip/slides/slide.ome.tif"),
+    ).toBeDefined();
+  });
+
   test("shows the cannot-be-browsed state for an encrypted archive", async () => {
     const archive = archiveFromEntries([{ name: "secret.txt", flags: 0b1 }]);
     render(
@@ -121,6 +166,24 @@ describe("ZipBrowser", () => {
       expect(screen.getByText("This archive cannot be browsed.")).toBeInTheDocument();
     });
     expect(screen.getByText(/Password-protected/)).toBeInTheDocument();
+  });
+
+  test("shows the error state with Retry for an unparseable archive", async () => {
+    const archive = archiveFromEntries([
+      { name: "a.txt", flags: 0 },
+      { name: "b.txt", flags: 0 },
+    ]);
+    // Clobber the second directory row's signature: the index reports an error.
+    new DataView(archive.buffer, archive.byteOffset).setUint32(64 + 46 + "a.txt".length, 0, true);
+    render(
+      <ZipBrowser resourceId="aws-test-bucket/broken.zip" signedFetch={makeSignedFetch(archive)} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Error loading archive")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Corrupt archive/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
   test("shows the error state with Retry when the object is unreadable", async () => {
