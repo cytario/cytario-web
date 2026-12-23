@@ -71,6 +71,13 @@ describe("buildMemberTree", () => {
     expect(tree[0]?.member).toBe(first);
   });
 
+  test("a member under a path a file already claimed is dropped, never misplaced", () => {
+    const tree = buildMemberTree([member("a"), member("a/b.txt")]);
+    expect(tree).toHaveLength(1);
+    expect(tree[0]?.type).toBe("file");
+    expect(tree[0]?.children).toBeUndefined();
+  });
+
   test("dot and dot-dot segments never create nodes", () => {
     const tree = buildMemberTree([member("./b.txt"), member("../c.txt"), member("a//d.txt")]);
     expect(tree.map((node) => node.name)).toEqual(["a", "b.txt", "c.txt"]);

@@ -28,30 +28,27 @@ export function buildMemberTree(members: ZipMember[]): MemberNode[] {
   const nodesByPath = new Map<string, MemberNode>();
 
   for (const member of members) {
-    const segments = member.name.split("/");
+    const segments = member.name.split("/").filter((segment) => !SKIPPED_SEGMENTS.has(segment));
+    if (segments.length === 0) continue;
 
     let level: MemberNode[] = root;
     let currentPath = "";
 
-    for (const [index, rawSegment] of segments.entries()) {
-      if (SKIPPED_SEGMENTS.has(rawSegment)) continue;
-      const segment = rawSegment;
-      const isLastSegment = index === segments.length - 1;
-
+    for (const [index, segment] of segments.entries()) {
       currentPath = currentPath ? `${currentPath}/${segment}` : segment;
+      const isLeaf = index === segments.length - 1 && !member.directory;
+      const claimed = nodesByPath.get(currentPath);
 
-      const isLeaf = isLastSegment && !member.directory;
       if (!isLeaf) {
-        // An interior segment (or a directory member's own entry): ensure a
-        // directory node exists at this level and descend into it.
-        let directory = level.find(
-          (node) => node.type === "directory" && node.path === currentPath,
-        );
+        // An interior segment (or a directory member's own entry) needs a
+        // directory node to descend into.
+        if (claimed && claimed.type === "file") {
+          // A file member already claims this path and cannot hold children,
+          // so this member has no place in the tree.
+          break;
+        }
+        let directory = claimed;
         if (!directory) {
-          // A file member already claims this path — the collision stays a
-          // single node, and the earlier member's children (none) stand.
-          const claimed = nodesByPath.get(currentPath);
-          if (claimed && claimed.type === "file") continue;
           directory = {
             id: `dir:${currentPath}`,
             name: segment,
@@ -66,9 +63,9 @@ export function buildMemberTree(members: ZipMember[]): MemberNode[] {
         continue;
       }
 
-      // A file member: skip paths a previous member already claimed —
-      // a file and a directory sharing one path render as the directory.
-      if (nodesByPath.has(currentPath)) continue;
+      // A file member: skip a path a previous member already claimed — a
+      // file and a directory sharing one path render as the directory.
+      if (claimed) break;
       const file: MemberNode = {
         id: `member:${currentPath}`,
         name: segment,
